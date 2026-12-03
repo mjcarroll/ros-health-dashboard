@@ -17,6 +17,7 @@ def _registry() -> dict[str, type]:
     from .build_queue import BuildQueueCollector
     from .github_repo import GithubRepoCollector
     from .jenkins import JenkinsCollector
+    from .ros2_repos import ReleaseStatusCollector, Ros2ReposCollector
     from .repo_status import RepoStatusCollector
     from .rosdistro import RosdistroCollector
 
@@ -26,6 +27,8 @@ def _registry() -> dict[str, type]:
         "jenkins": JenkinsCollector,
         "repo_status": RepoStatusCollector,
         "build_queue": BuildQueueCollector,
+        "ros2_repos": Ros2ReposCollector,
+        "release_status": ReleaseStatusCollector,
     }
 
 

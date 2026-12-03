@@ -367,6 +367,51 @@ def _packages(distro: str, series: dict, failures: list[dict], now: float) -> st
             f"<table>{''.join(rows)}</table>{detail}")
 
 
+def _release(store: Store, distro: str, since: int) -> str:
+    latest: dict[str, dict] = {}
+    for r in store.query(
+        "SELECT ts, metric, labels, value FROM observation WHERE source = 'release_status' "
+        "AND ts >= ? AND json_extract(labels, '$.distro') = ? ORDER BY ts", [since, distro]):
+        lab = json.loads(r["labels"])
+        cur = latest.get(lab["repo"])
+        if cur is None or cur["ts"] != r["ts"]:
+            cur = latest[lab["repo"]] = {"ts": r["ts"], **lab}
+        cur[r["metric"]] = r["value"]
+    if not latest:
+        return ""
+    trs = []
+    for repo, v in sorted(latest.items(), key=lambda kv: (-kv[1]["commits_since_release"], kv[0])):
+        n, tag = v["commits_since_release"], v["tag"]
+        link = (f'<a href="https://github.com/{repo}/compare/{html.escape(tag)}...{html.escape(v["branch"])}">'
+                f"{_fmt(n)}</a>") if tag else "-"
+        trs.append(f'<tr><td><a href="https://github.com/{repo}">{html.escape(repo)}</a></td>'
+                   f'<td>{html.escape(tag or "no tag found")}</td><td class="v">{link}</td>'
+                   f'<td class="v">{_fmt(v["days_since_release"]) + "d" if tag else "-"}</td></tr>')
+    pending = sum(1 for v in latest.values() if v["commits_since_release"] > 0)
+    head = "<tr><td>Repository</td><td>Latest tag</td><td>Commits since</td><td>Tag age</td></tr>"
+    return (f"<h3>Release status</h3><details><summary>{pending} of {len(latest)} repos have unreleased commits"
+            f'</summary><div class="scroll"><table>{head}{"".join(trs)}</table></div></details>')
+
+
+def _repos(store: Store, since: int) -> str:
+    series: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+    for r in store.query(
+        "SELECT ts, metric, labels, value FROM observation WHERE source = 'ros2_repos' "
+        "AND ts >= ? ORDER BY ts", [since]):
+        series[json.loads(r["labels"])["repo"]][r["metric"]].append((r["ts"], r["value"]))
+    if not series:
+        return ""
+    cols = [("open_issues", "Open issues"), ("open_prs", "Open PRs"),
+            ("issues_closed_7d", "Issues closed (7d)"), ("prs_closed_7d", "PRs closed (7d)")]
+    head = "<tr><td>Repository</td>" + "".join(f"<td>{label}</td>" for _, label in cols) + "</tr>"
+    trs = []
+    for repo, m in sorted(series.items()):
+        cells = "".join(f'<td class="v">{_fmt(m[k][-1][1]) if m.get(k) else "-"} {_spark(m.get(k, []), 80)}</td>'
+                        for k, _ in cols)
+        trs.append(f'<tr><td><a href="https://github.com/{repo}">{html.escape(repo)}</a></td>{cells}</tr>')
+    return f"<table>{head}{''.join(trs)}</table>"
+
+
 def _generic(rows: list[dict]) -> str:
     series: dict[tuple, list[tuple[int, float]]] = defaultdict(list)
     for r in rows:
@@ -579,6 +624,7 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None) -> 
             content += f"<h3>{view} nightly jobs on {BUILD_SERVER}</h3>" + LEGEND + table
         content += _build_queue(distro, queue)
         content += _packages(distro, series, failures.get(distro, []), now)
+        content += _release(store, distro, int(now) - WINDOW_DAYS * 86400)
         if content:
             tabs.append(_tab(distro, f"{label} ({view})", content, failing))
 
@@ -586,6 +632,9 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None) -> 
     for distro in sorted({k[0] for k in series} - known):
         if content := _packages(distro, series, failures.get(distro, []), now):
             tabs.append(_tab(distro, distro, content))
+
+    if content := _repos(store, int(now) - WINDOW_DAYS * 86400):
+        tabs.append(_tab("repos", "Repositories", content))
 
     # Anything left: other Jenkins sections, then generic metric sources such as rosdistro.
     for (server, grp), jobs in sorted(matrices.items()):
@@ -595,7 +644,7 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None) -> 
     for r in store.query(
         "SELECT ts, source, metric, labels, value FROM observation WHERE ts >= ? "
         "ORDER BY source, metric, labels, ts", [int(now) - WINDOW_DAYS * 86400]):
-        if r["source"] not in ("repo_status", "build_queue"):  # drawn per distro above
+        if r["source"] not in ("repo_status", "build_queue", "ros2_repos", "release_status"):  # drawn above
             by_source[r["source"]].append(r)
 
     # rosdistro first, then every other GitHub repo ("owner/name") that is being tracked.
