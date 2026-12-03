@@ -31,14 +31,14 @@ max_test_fetches = 20
 [collectors.infra_builds]
 "nightly_linux_release#4074" = "apt package download failed (mirror out of sync)"
 
-# The Rci/Lci/Kci/Jci/Hci views are the per-distro ROS CI jobs.
+# The Rci/Lci/Jci/Hci views are the per-distro ROS CI jobs.
 [[collectors]]
 type = "jenkins"
 label = "build.ros2.org"
 base_url = "https://build.ros2.org"
 user_env = "JENKINS_BUILD_USER"
 token_env = "JENKINS_BUILD_TOKEN"
-views = ["Rci", "Lci", "Kci", "Jci", "Hci"]
+views = ["Rci", "Lci", "Jci", "Hci"]
 match = "nightly"
 days = 2
 history = 6
@@ -55,10 +55,6 @@ distro = "rolling"
 [[collectors]]
 type = "repo_status"
 distro = "lyrical"
-
-[[collectors]]
-type = "repo_status"
-distro = "kilted"
 
 [[collectors]]
 type = "repo_status"

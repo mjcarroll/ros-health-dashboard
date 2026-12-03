@@ -5,10 +5,12 @@ BUILD_SERVER = "build.ros2.org"
 DISTROS = [  # (distro, build.ros2.org view, label)
     ("rolling", "Rci", "Rolling"),
     ("lyrical", "Lci", "Lyrical"),
-    ("kilted", "Kci", "Kilted"),
     ("jazzy", "Jci", "Jazzy"),
     ("humble", "Hci", "Humble"),
 ]
+
+# End-of-life distros and their views. Their stored history ages out; until then it is not shown.
+RETIRED = {"kilted": "Kci"}
 
 
 def tab_for(server: str, grp: str) -> str:

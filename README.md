@@ -5,7 +5,7 @@ Top-line health dashboard for the ROS 2 project. It answers "is the project heal
 ## Goals
 
 1. **rosdistro PR queue**: PRs in `ros/rosdistro` should merge at a regular cadence. Track open count, age distribution, merges per day/week, time-to-first-review, time-to-merge, days since last merge.
-2. **Nightly build status**: ci.ros2.org and build.ros2.org (Rci, Kci, Lci, ...). Per-job pass/fail and test-failure counts over time.
+2. **Nightly build status**: ci.ros2.org and build.ros2.org (Rci, Lci, ...). Per-job pass/fail and test-failure counts over time.
 3. **Later**: PRs/issues across all ros2 repos. The design must make this a config + new collector, not a rewrite.
 
 ## Architecture
@@ -26,7 +26,7 @@ Top-line health dashboard for the ROS 2 project. It answers "is the project heal
 
 ## Status
 
-Live: rosdistro queue, nightly matrices (ci.ros2.org and the Rci/Lci/Kci/Jci/Hci views), per-distro package status. Tracking: https://github.com/mjcarroll/ros-project-management/issues/42
+Live: rosdistro queue, nightly matrices (ci.ros2.org and the Rci/Lci/Jci/Hci views), per-distro package status. Tracking: https://github.com/mjcarroll/ros-project-management/issues/42
 
 ## Development
 

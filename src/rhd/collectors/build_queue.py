@@ -1,6 +1,6 @@
 """Build queue depth per distro on a Jenkins server (one request to /queue/api/json per run).
 
-Job names start with the distro's view letter (Rbin_..., Lrel_..., Kci_...), so each queued item is
+Job names start with the distro's view letter (Rbin_..., Lrel_..., Jci_...), so each queued item is
 attributed to a distro by that prefix. `buildable` items only wait for a free executor; `blocked`
 items wait for an upstream job, which is what a large release cascade looks like.
 """

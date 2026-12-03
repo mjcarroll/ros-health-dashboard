@@ -9,13 +9,13 @@ import re
 import urllib.parse
 
 from .alerts import Thresholds, evaluate
-from .layout import BUILD_SERVER, CI_SERVER, DISTROS
+from .layout import BUILD_SERVER, CI_SERVER, DISTROS, RETIRED
 from .store import Store
 
 WINDOW_DAYS = 30
 MATRIX_DAYS = 14
 STATUS_PAGE_STALE_HOURS = 6  # the buildfarm normally regenerates these every hour or so
-# A section whose jobs run on fewer than this share of recent calendar days (Lci/Kci run every
+# A section whose jobs run on fewer than this share of recent calendar days (Lci runs every
 # few days) shows only the days that had builds, instead of a mostly empty grid.
 DAILY_COVERAGE = 0.7
 
@@ -52,6 +52,10 @@ svg { stroke:var(--line); fill:none; stroke-width:1.5; vertical-align:middle; }
 .badge { background:var(--bad-bg); color:var(--bad); padding:0 .4rem; border-radius:999px; font-size:.75em; margin-left:.4rem; }
 .js .panel { display:none; } .js .panel.active { display:block; }
 .panel > h2:first-child { margin-top:0; }
+table.release { width:100%; } table.release tr:first-child td:last-child { text-align:right; } table.release a { color:var(--fg); text-decoration:none; }
+table.release a:hover { text-decoration:underline; } table.release code { font-size:.9em; }
+table.release td.n { white-space:nowrap; } table.release td.n a { display:inline-block; min-width:2.5rem; text-align:right; margin-right:.5rem; }
+.bar { display:inline-block; height:.6rem; border-radius:3px; background:var(--line); }
 .js table.sortable tr:first-child td { cursor:pointer; user-select:none; font-weight:600; }
 table.sortable td[aria-sort="ascending"]::after { content:" ▲"; }
 table.sortable td[aria-sort="descending"]::after { content:" ▼"; }
@@ -111,6 +115,9 @@ table.tests td.t { word-break:break-word; max-width:34rem; }
 .new { background:var(--warn-bg); color:var(--warn); } .failing { background:var(--bad-bg); color:var(--bad); }
 .flaky { background:var(--off-bg); color:var(--off); }
 .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(11rem,1fr)); gap:.75rem; margin:1rem 0; }
+div.tile { display:flex; flex-direction:column; gap:.1rem; padding:.75rem .9rem; border:1px solid var(--rule); border-radius:8px; }
+div.tile .n { font-size:1.9rem; font-weight:600; line-height:1.1; } div.tile .l { color:var(--muted); font-size:.85em; }
+div.tile.warn { background:var(--warn-bg); border-color:var(--warn); } div.tile.warn .n { color:var(--warn); }
 a.tile { display:flex; flex-direction:column; gap:.1rem; padding:.75rem .9rem; border:1px solid var(--rule); border-radius:8px;
   text-decoration:none; color:var(--fg); }
 a.tile:hover { border-color:var(--line); }
@@ -419,18 +426,43 @@ def _release(store: Store, distro: str, since: int) -> str:
         cur[r["metric"]] = r["value"]
     if not latest:
         return ""
-    trs = []
-    for repo, v in sorted(latest.items(), key=lambda kv: (-kv[1]["commits_since_release"], kv[0])):
-        n, tag = v["commits_since_release"], v["tag"]
-        link = (f'<a href="https://github.com/{repo}/compare/{html.escape(tag)}...{html.escape(v["branch"])}">'
-                f"{_fmt(n)}</a>") if tag else "-"
-        trs.append(f'<tr><td><a href="https://github.com/{repo}">{html.escape(repo)}</a></td>'
-                   f'<td>{html.escape(tag or "no tag found")}</td><td class="v">{link}</td>'
-                   f'<td class="v">{_fmt(v["days_since_release"]) + "d" if tag else "-"}</td></tr>')
-    pending = sum(1 for v in latest.values() if v["commits_since_release"] > 0)
-    head = "<tr><td>Repository</td><td>Latest tag</td><td>Commits since</td><td>Tag age</td></tr>"
-    return (f'<h3>Release status</h3><p class="muted">{pending} of {len(latest)} repos have unreleased commits.</p>'
-            f'<div class="scroll"><table class="sortable">{head}{"".join(trs)}</table></div>')
+    pending = {r: v for r, v in latest.items() if v["commits_since_release"] > 0}
+    untagged = {r: v for r, v in latest.items() if not v["tag"]}
+    current = {r: v for r, v in latest.items() if r not in pending and r not in untagged}
+    most = max((v["commits_since_release"] for v in pending.values()), default=0)
+
+    def table(repos: dict, bars: bool = False) -> str:
+        trs = []
+        for repo, v in sorted(repos.items(), key=lambda kv: (-kv[1]["commits_since_release"], kv[0])):
+            n, tag = v["commits_since_release"], v["tag"]
+            org, name = repo.split("/", 1)
+            cells = (f'<td><a href="https://github.com/{repo}"><span class="muted">{html.escape(org)}/</span>'
+                     f"<b>{html.escape(name)}</b></a></td>"
+                     f'<td><code>{html.escape(tag)}</code></td>' if tag else
+                     f'<td><a href="https://github.com/{repo}">{html.escape(repo)}</a></td><td class="muted">none</td>')
+            link = (f'<a href="https://github.com/{repo}/compare/{html.escape(tag)}...{html.escape(v["branch"])}">'
+                    f"{_fmt(n)}</a>") if tag else "-"
+            # square root, so one huge backlog does not flatten every other bar
+            bar = f'<span class="bar" style="width:{6 * (n / most) ** 0.5:.2f}rem"></span>' if bars else ""
+            age = _fmt(v["days_since_release"]) + "d" if tag else "-"
+            trs.append(f'<tr>{cells}<td class="n">{link}{bar}</td><td class="v muted">{age}</td></tr>')
+        head = "<tr><td>Repository</td><td>Latest tag</td><td>Commits since</td><td>Tag age</td></tr>"
+        return f'<div class="scroll"><table class="sortable release">{head}{"".join(trs)}</table></div>'
+
+    tiles = [(len(pending), "repos with unreleased commits", "warn" if pending else ""),
+             (len(current), "repos up to date", ""),
+             (_fmt(sum(v["commits_since_release"] for v in pending.values())), "unreleased commits", "")]
+    if untagged:
+        tiles.append((len(untagged), "repos with no tag found", ""))
+    out = "<h3>Release status</h3><div class=\"tiles\">" + "".join(
+        f'<div class="tile {cls}"><span class="n">{n}</span><span class="l">{label}</span></div>'
+        for n, label, cls in tiles) + "</div>"
+    if pending:
+        out += "<h4>Needs a release</h4>" + table(pending, bars=True)
+    for repos, label in ((untagged, "with no tag found"), (current, "up to date")):
+        if repos:
+            out += f"<details><summary>{len(repos)} repos {label}</summary>{table(repos)}</details>"
+    return out
 
 
 def _subtabs(slug: str, packages: str, release: str) -> str:
@@ -679,7 +711,9 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None) -> 
         if content:
             tabs.append(_tab(distro, f"{label} ({view})", content, failing))
 
-    known = {d for d, _, _ in DISTROS}
+    for view in RETIRED.values():
+        matrices.pop((BUILD_SERVER, view), None)
+    known = {d for d, _, _ in DISTROS} | set(RETIRED)
     for distro in sorted({k[0] for k in series} - known):
         if content := _packages(distro, series, failures.get(distro, []), now):
             tabs.append(_tab(distro, distro, content))

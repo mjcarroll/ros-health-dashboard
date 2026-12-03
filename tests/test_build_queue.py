@@ -36,7 +36,7 @@ def test_counts_per_distro():
     assert m[("lyrical", "queue_total")] == 1 and m[("lyrical", "queue_oldest_s")] == 120
     # distros with nothing queued still report 0, and unattributable jobs are ignored
     assert m[("humble", "queue_total")] == 0 and m[("humble", "queue_oldest_s")] == 0
-    assert {d for d, _ in m} == {"rolling", "lyrical", "kilted", "jazzy", "humble"}
+    assert {d for d, _ in m} == {"rolling", "lyrical", "jazzy", "humble"}
 
 
 def test_render_queue_section_in_distro_tab(tmp_path):

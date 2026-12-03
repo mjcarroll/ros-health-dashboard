@@ -4,7 +4,7 @@ threshold in config.toml takes effect on the next run without re-collecting anyt
 import statistics
 from dataclasses import dataclass, fields
 
-from .layout import DISTROS, tab_for
+from .layout import BUILD_SERVER, DISTROS, RETIRED, tab_for
 
 SEVERITY = {"bad": 0, "warn": 1}
 
@@ -85,6 +85,8 @@ def _nightlies(store, now, t) -> list[Alert]:
         jobs.setdefault((r["server"], r["grp"], r["job"]), []).append(r)
     out = []
     for (server, grp, job), builds in jobs.items():
+        if server == BUILD_SERVER and grp in RETIRED.values():
+            continue
         tab = tab_for(server, grp)
         job_url = builds[-1]["url"].rstrip("/").rsplit("/", 1)[0] + "/"
         done = [b for b in builds if b["result"] != "RUNNING"]
@@ -121,7 +123,7 @@ def _packages(store, now, t) -> list[Alert]:
         # The first snapshot marks everything as new; only trust this once there is a day of history.
         oldest = store.query("SELECT MIN(ts) m FROM observation WHERE source = 'repo_status' "
                              "AND json_extract(labels, '$.distro') = ?", [r["distro"]])[0]["m"]
-        if oldest is None or now - oldest < 86400:
+        if r["distro"] in RETIRED or oldest is None or now - oldest < 86400:
             continue
         if lvl := _level(r["n"], t.packages_new_failures_24h_warn, t.packages_new_failures_24h_bad):
             out.append(Alert(lvl, r["distro"], f"{r['n']} packages started failing in {r['distro']} in the last 24h",
@@ -150,7 +152,7 @@ def _collectors(store, now, t) -> list[Alert]:
         "(SELECT MIN(ts) FROM observation p WHERE p.source = 'collector' AND p.metric = 'ok' AND p.labels = o.labels) first_ts "
         "FROM observation o WHERE o.source = 'collector' AND o.metric = 'ok' AND o.ts = "
         "(SELECT MAX(ts) FROM observation p WHERE p.source = 'collector' AND p.metric = 'ok' AND p.labels = o.labels)"):
-        if r["ok"]:
+        if r["ok"] or r["name"].partition(":")[2] in RETIRED:
             continue
         since = r["last_ok"] or r["first_ts"]
         hours = (now - since) / 3600
