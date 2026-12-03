@@ -1,6 +1,6 @@
 from rhd.collectors import ros2_repos
 from rhd.collectors.ros2_repos import ReleaseStatusCollector, parse_repos
-from rhd.render import _release
+from rhd.render import _release, _subtabs
 from rhd.store import SqliteStore
 
 REPOS = """repositories:
@@ -30,3 +30,9 @@ def test_release_status_picks_tag_on_branch_and_records_daily(monkeypatch, tmp_p
     store.write(int(time.time()), obs)
     assert c.collect() == []
     assert "9.2.1" in _release(store, "jazzy", 0)
+
+
+def test_package_and_release_status_are_peer_views():
+    html = _subtabs("jazzy", "<p>pk</p>", "<p>rel</p>")
+    assert 'href="#jazzy"' in html and 'href="#jazzy/release"' in html
+    assert _subtabs("jazzy", "<p>pk</p>", "") == "<p>pk</p>"

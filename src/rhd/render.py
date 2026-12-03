@@ -52,6 +52,13 @@ svg { stroke:var(--line); fill:none; stroke-width:1.5; vertical-align:middle; }
 .badge { background:var(--bad-bg); color:var(--bad); padding:0 .4rem; border-radius:999px; font-size:.75em; margin-left:.4rem; }
 .js .panel { display:none; } .js .panel.active { display:block; }
 .panel > h2:first-child { margin-top:0; }
+.js table.sortable tr:first-child td { cursor:pointer; user-select:none; font-weight:600; }
+table.sortable td[aria-sort="ascending"]::after { content:" ▲"; }
+table.sortable td[aria-sort="descending"]::after { content:" ▼"; }
+.js .view { display:none; } .js .view.active { display:block; }
+.subtabs { display:flex; gap:1rem; border-bottom:1px solid var(--rule); margin-top:1.5rem; }
+.subtabs a { padding:.35rem 0; color:var(--muted); text-decoration:none; border-bottom:2px solid transparent; }
+.subtabs a[aria-selected="true"] { color:var(--fg); border-bottom-color:var(--line); font-weight:600; }
 
 table.matrix { border-collapse:separate; border-spacing:2px; font-size:.85em; }
 .matrix th { font-weight:500; color:var(--muted); padding:.1rem .2rem; text-align:center; white-space:nowrap; }
@@ -123,14 +130,47 @@ table.facts a { color:var(--fg); }
 <script>
 function show() {
   var panels = [].slice.call(document.querySelectorAll('.panel'));
-  var target = panels.filter(function (p) { return p.id === location.hash.slice(1); })[0] || panels[0];
+  var hash = location.hash.slice(1).split('/'), view = hash[1] || '';
+  var target = panels.filter(function (p) { return p.id === hash[0]; })[0] || panels[0];
   panels.forEach(function (p) { p.classList.toggle('active', p === target); });
   [].forEach.call(document.querySelectorAll('.tabs a'), function (a) {
     a.setAttribute('aria-selected', a.getAttribute('href') === '#' + target.id);
   });
+  [].forEach.call(target.querySelectorAll('.view'), function (v) {
+    v.classList.toggle('active', v.dataset.view === view);
+  });
+  [].forEach.call(target.querySelectorAll('.subtabs a'), function (a) {
+    a.setAttribute('aria-selected', a.dataset.view === view);
+  });
 }
 addEventListener('hashchange', show);
 show();
+
+[].forEach.call(document.querySelectorAll('table.sortable'), function (table) {
+  var heads = [].slice.call(table.rows[0].cells);
+  heads.forEach(function (th, col) {
+    th.tabIndex = 0;
+    function sort() {
+      var rows = [].slice.call(table.rows, 1);
+      var text = function (r) { return r.cells[col].textContent.trim(); };
+      var numeric = rows.every(function (r) { return text(r) === '-' || !isNaN(parseFloat(text(r))); });
+      // Numbers start largest first, names A to Z; a second click reverses.
+      var current = th.getAttribute('aria-sort');
+      var up = current ? current === 'descending' : !(numeric && col > 0);
+      rows.sort(function (a, b) {
+        var x = text(a), y = text(b);
+        if (x === '-' || y === '-') return (x === '-') - (y === '-');
+        var d = numeric ? parseFloat(x) - parseFloat(y) : x.localeCompare(y, undefined, { numeric: true });
+        return up ? d : -d;
+      });
+      heads.forEach(function (h) { h.removeAttribute('aria-sort'); });
+      th.setAttribute('aria-sort', up ? 'ascending' : 'descending');
+      rows.forEach(function (r) { r.parentNode.appendChild(r); });
+    }
+    th.addEventListener('click', sort);
+    th.addEventListener('keydown', function (e) { if (e.key === 'Enter') sort(); });
+  });
+});
 
 // Alert dismissal lives in this browser only. A dismissed alert stays hidden until it gets worse
 // (warn -> bad; bad -> warn stays hidden); dismissals of alerts that have resolved are forgotten, so a recurrence shows again.
@@ -389,8 +429,19 @@ def _release(store: Store, distro: str, since: int) -> str:
                    f'<td class="v">{_fmt(v["days_since_release"]) + "d" if tag else "-"}</td></tr>')
     pending = sum(1 for v in latest.values() if v["commits_since_release"] > 0)
     head = "<tr><td>Repository</td><td>Latest tag</td><td>Commits since</td><td>Tag age</td></tr>"
-    return (f"<h3>Release status</h3><details><summary>{pending} of {len(latest)} repos have unreleased commits"
-            f'</summary><div class="scroll"><table>{head}{"".join(trs)}</table></div></details>')
+    return (f'<h3>Release status</h3><p class="muted">{pending} of {len(latest)} repos have unreleased commits.</p>'
+            f'<div class="scroll"><table class="sortable">{head}{"".join(trs)}</table></div>')
+
+
+def _subtabs(slug: str, packages: str, release: str) -> str:
+    """Package build status and release status as peers; `#<distro>/release` opens the second."""
+    if not (packages and release):
+        return packages + release
+    views = [("", "Package build status", packages), ("release", "Release status", release)]
+    links = "".join(f'<a role="tab" data-view="{v}" href="#{slug}{"/" + v if v else ""}">{label}</a>'
+                    for v, label, _ in views)
+    bodies = "".join(f'<div class="view" data-view="{v}">{body}</div>' for v, _, body in views)
+    return f'<nav class="subtabs" role="tablist">{links}</nav>{bodies}'
 
 
 def _repos(store: Store, since: int) -> str:
@@ -409,7 +460,7 @@ def _repos(store: Store, since: int) -> str:
         cells = "".join(f'<td class="v">{_fmt(m[k][-1][1]) if m.get(k) else "-"} {_spark(m.get(k, []), 80)}</td>'
                         for k, _ in cols)
         trs.append(f'<tr><td><a href="https://github.com/{repo}">{html.escape(repo)}</a></td>{cells}</tr>')
-    return f"<table>{head}{''.join(trs)}</table>"
+    return f'<div class="scroll"><table class="sortable">{head}{"".join(trs)}</table></div>'
 
 
 def _generic(rows: list[dict]) -> str:
@@ -623,8 +674,8 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None) -> 
             table, failing = _matrix(jobs, now)
             content += f"<h3>{view} nightly jobs on {BUILD_SERVER}</h3>" + LEGEND + table
         content += _build_queue(distro, queue)
-        content += _packages(distro, series, failures.get(distro, []), now)
-        content += _release(store, distro, int(now) - WINDOW_DAYS * 86400)
+        content += _subtabs(distro, _packages(distro, series, failures.get(distro, []), now),
+                            _release(store, distro, int(now) - WINDOW_DAYS * 86400))
         if content:
             tabs.append(_tab(distro, f"{label} ({view})", content, failing))
 
