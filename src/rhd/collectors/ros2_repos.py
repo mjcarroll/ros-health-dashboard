@@ -52,6 +52,21 @@ def parse_repos(text: str) -> list[tuple[str, str]]:
     return re.findall(r"url: https://github\.com/([\w.\-]+/[\w.\-]+?)(?:\.git)?\s*\n\s*version: (\S+)", text)
 
 
+def pick_tag(nodes: list[dict], branch: str) -> dict | None:
+    """The newest of `nodes` (newest first) that is the latest release of `branch`, or None."""
+    series = re.fullmatch(r"(\d+\.\d+)\.x", branch)
+    if series:
+        # eProsima tags a release commit that is never merged back (Fast-DDS v3.6.3 is one
+        # commit off 3.6.x), so match these by version. aheadBy then counts from the fork point.
+        release = re.compile(rf"v?{re.escape(series[1])}(\.\d+)+")
+        tag = next((t for t in nodes if t["compare"] and release.fullmatch(t["name"])), None)
+        if tag:
+            return tag
+    # Otherwise a tag belongs to this branch when the branch is at or ahead of it.
+    return next((t for t in nodes
+                 if t["compare"] and t["compare"]["status"] in ("AHEAD", "IDENTICAL")), None)
+
+
 class _Daily:
     source: str
     labels: dict = {}
@@ -121,12 +136,11 @@ class ReleaseStatusCollector(_Daily):
 
     def one(self, slug, branch):
         owner, name = slug.split("/")
-        # Newest first; a tag belongs to this branch when the branch is at or ahead of it.
-        # Comparing is slow, so look further back only when the newest tags are all elsewhere.
+        # Newest first. Comparing is slow, so look further back only when the newest tags are
+        # all elsewhere.
         for count in (20, 100):
             data = graphql(TAG_QUERY, {"owner": owner, "name": name, "branch": branch, "count": count})
-            tag = next((t for t in data["repository"]["refs"]["nodes"]
-                        if t["compare"] and t["compare"]["status"] in ("AHEAD", "IDENTICAL")), None)
+            tag = pick_tag(data["repository"]["refs"]["nodes"], branch)
             if tag:
                 break
         if tag:

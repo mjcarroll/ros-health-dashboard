@@ -36,3 +36,16 @@ def test_package_and_release_status_are_peer_views():
     html = _subtabs("jazzy", "<p>pk</p>", "<p>rel</p>")
     assert 'href="#jazzy"' in html and 'href="#jazzy/release"' in html
     assert _subtabs("jazzy", "<p>pk</p>", "") == "<p>pk</p>"
+
+
+def test_version_branch_matches_tags_that_were_never_merged_back():
+    def node(name, status):
+        return {"name": name, "compare": {"status": status, "aheadBy": 0}}
+
+    nodes = [node("v3.7.0", "DIVERGED"), node("v3.6.4-rc1", "DIVERGED"),
+             node("v3.6.3", "DIVERGED"), node("v2.10.1-rc1", "AHEAD")]
+    assert ros2_repos.pick_tag(nodes, "3.6.x")["name"] == "v3.6.3"
+    # Distro branches still need the tag to be on the branch.
+    assert ros2_repos.pick_tag(nodes, "rolling")["name"] == "v2.10.1-rc1"
+    # A version branch with no tag of its own series falls back to the same rule.
+    assert ros2_repos.pick_tag(nodes, "4.0.x")["name"] == "v2.10.1-rc1"
