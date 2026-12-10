@@ -4,8 +4,10 @@
 `release_status`: per distro, the latest tag on the release branch and the commits since it.
 
 Both record once a day (the first run that finds nothing recent), to keep D1 small.
+Set RHD_FORCE=true to record now anyway.
 """
 
+import os
 import re
 import sys
 import time
@@ -76,7 +78,7 @@ class _Daily:
         self.store = store
 
     def _recent(self) -> bool:
-        if self.store is None:
+        if self.store is None or os.environ.get("RHD_FORCE") == "true":
             return False
         sql = "SELECT 1 FROM observation WHERE source = ? AND ts >= ?"
         params = [self.source, int(time.time()) - MIN_INTERVAL_S]

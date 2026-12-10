@@ -13,6 +13,10 @@ on:
         description: "Only run these collector types (comma-separated, e.g. github_repo); empty = all"
         type: string
         default: ""
+      force:
+        description: "Run the once-a-day collectors even if they ran recently"
+        type: boolean
+        default: false
   push:
     branches: [master]
 
@@ -54,6 +58,7 @@ jobs:
         if: github.event.inputs.collect != 'false'
         env:
           ONLY: ${{ github.event.inputs.only }}
+          RHD_FORCE: ${{ github.event.inputs.force }}
       - run: rhd render --out site
       - uses: actions/upload-pages-artifact@v3
         with:

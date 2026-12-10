@@ -49,3 +49,16 @@ def test_version_branch_matches_tags_that_were_never_merged_back():
     assert ros2_repos.pick_tag(nodes, "rolling")["name"] == "v2.10.1-rc1"
     # A version branch with no tag of its own series falls back to the same rule.
     assert ros2_repos.pick_tag(nodes, "4.0.x")["name"] == "v2.10.1-rc1"
+
+
+def test_force_ignores_a_recent_run(monkeypatch):
+    class Store:
+        def query(self, sql, params):
+            return [{1: 1}]  # something was recorded recently
+
+    collector = ros2_repos.ReleaseStatusCollector("rolling")
+    collector.bind(Store())
+    monkeypatch.delenv("RHD_FORCE", raising=False)
+    assert collector._recent()
+    monkeypatch.setenv("RHD_FORCE", "true")
+    assert not collector._recent()
