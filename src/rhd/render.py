@@ -45,10 +45,11 @@ svg { stroke:var(--line); fill:none; stroke-width:1.5; vertical-align:middle; }
 .muted { color:var(--muted); font-size:.85em; }
 .scroll { overflow-x:auto; }
 
-.tabs { display:flex; gap:.25rem; overflow-x:auto; border-bottom:1px solid var(--rule); margin:1rem 0; }
+.tabs { display:flex; flex-wrap:wrap; gap:.25rem; border-bottom:1px solid var(--rule); margin:1rem 0; }
 .tabs a { padding:.5rem .8rem; text-decoration:none; color:var(--muted); border-bottom:2px solid transparent; white-space:nowrap; }
 .tabs a[aria-selected=true] { color:var(--fg); border-bottom-color:var(--line); font-weight:600; }
 .tabs a:hover { color:var(--fg); }
+.tabs a.ext { margin-left:auto; }
 .badge { background:var(--bad-bg); color:var(--bad); padding:0 .4rem; border-radius:999px; font-size:.75em; margin-left:.4rem; }
 .js .panel { display:none; } .js .panel.active { display:block; }
 .panel > h2:first-child { margin-top:0; }
@@ -145,14 +146,16 @@ table.facts { width:100%; max-width:34rem; } table.facts td:first-child { color:
 table.facts a { color:var(--fg); }
 </style>
 <header class="top"><h1>ROS 2 health</h1>%ALERTBTN%</header>
-<p class="muted">Updated %UPDATED% UTC.</p>
+<p class="muted">Updated %UPDATED% UTC.%FOOTLINKS%</p>
 %ALERTS%
-<nav class="tabs" role="tablist">%TABS%<a href="graph/">Dependency graph →</a></nav>
+<nav class="tabs" role="tablist">%TABS%<a class="ext" href="graph/" title="Dependency graph">Graph →</a></nav>
 %PANELS%
 <script>
 function show() {
   var panels = [].slice.call(document.querySelectorAll('.panel'));
-  var hash = location.hash.slice(1).split('/'), view = hash[1] || '';
+  var MOVED = { queue: 'ci/queue', repos: 'github/repos' };  // former tabs, now views of another
+  var path = location.hash.slice(1);
+  var hash = (MOVED[path] || path).split('/'), view = hash[1] || '';
   var target = panels.filter(function (p) { return p.id === hash[0]; })[0] || panels[0];
   panels.forEach(function (p) { p.classList.toggle('active', p === target); });
   [].forEach.call(document.querySelectorAll('.tabs a'), function (a) {
@@ -485,11 +488,12 @@ def _release(store: Store, distro: str, since: int) -> str:
     return out
 
 
-def _subtabs(slug: str, packages: str, release: str) -> str:
-    """Package build status and release status as peers; `#<distro>/release` opens the second."""
-    if not (packages and release):
-        return packages + release
-    views = [("", "Package build status", packages), ("release", "Release status", release)]
+def _subtabs(slug: str, views: list[tuple[str, str, str]]) -> str:
+    """Peer views [(name, label, body)] of one tab; `#<tab>/<name>` opens a view other than the
+    first, whose name is "". Views without a body are dropped."""
+    views = [v for v in views if v[2]]
+    if len(views) < 2:
+        return "".join(body for _, _, body in views)
     links = "".join(f'<a role="tab" data-view="{v}" href="#{slug}{"/" + v if v else ""}">{label}</a>'
                     for v, label, _ in views)
     bodies = "".join(f'<div class="view" data-view="{v}">{body}</div>' for v, _, body in views)
@@ -849,12 +853,13 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None) -> 
     tabs: list[tuple[str, str]] = []
 
     jobs = matrices.pop((CI_SERVER, "nightly"), None)
+    nightlies, failing = "", 0
     if jobs:
         table, failing = _matrix(jobs, now)
-        tabs.append(_tab("ci", CI_SERVER, LEGEND + table + _tests(store, CI_SERVER, now), failing))
-
-    if content := _ci_queue(store, int(now) - WINDOW_DAYS * 86400):
-        tabs.append(_tab("queue", "CI queue", content))
+        nightlies = LEGEND + table + _tests(store, CI_SERVER, now)
+    if content := _subtabs("ci", [("", "Nightlies", nightlies),
+                                  ("queue", "Queue", _ci_queue(store, int(now) - WINDOW_DAYS * 86400))]):
+        tabs.append(_tab("ci", "CI", content, failing))
 
     for distro, view, label in DISTROS:
         jobs = matrices.pop((BUILD_SERVER, view), None)
@@ -863,10 +868,11 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None) -> 
             table, failing = _matrix(jobs, now)
             content += f"<h3>{view} nightly jobs on {BUILD_SERVER}</h3>" + LEGEND + table
         content += _build_queue(distro, queue)
-        content += _subtabs(distro, _packages(distro, series, failures.get(distro, []), now),
-                            _release(store, distro, int(now) - WINDOW_DAYS * 86400))
+        content += _subtabs(distro, [
+            ("", "Package build status", _packages(distro, series, failures.get(distro, []), now)),
+            ("release", "Release status", _release(store, distro, int(now) - WINDOW_DAYS * 86400))])
         if content:
-            tabs.append(_tab(distro, f"{label} ({view})", content, failing))
+            tabs.append(_tab(distro, label, content, failing))
 
     for view in RETIRED.values():
         matrices.pop((BUILD_SERVER, view), None)
@@ -874,9 +880,6 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None) -> 
     for distro in sorted({k[0] for k in series} - known):
         if content := _packages(distro, series, failures.get(distro, []), now):
             tabs.append(_tab(distro, distro, content))
-
-    if content := _repos(store, int(now) - WINDOW_DAYS * 86400):
-        tabs.append(_tab("repos", "Repositories", content))
 
     # Anything left: other Jenkins sections, then generic metric sources such as rosdistro.
     for (server, grp), jobs in sorted(matrices.items()):
@@ -892,19 +895,27 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None) -> 
     # rosdistro first, then every other GitHub repo ("owner/name") that is being tracked.
     repos = [s_ for s_ in by_source if s_ == "rosdistro" or "/" in s_]
     repos.sort(key=lambda s_: (s_ != "rosdistro", s_))
+    pulls = ""
     if repos:
-        body = "".join(
+        pulls = "".join(
             _queue(ROSDISTRO_REPO if src == "rosdistro" else src, by_source.pop(src), now, thresholds,
                    flag_stale=src == "rosdistro") for src in repos)
-        body += (f'<p class="muted">Tiles and values link to the matching search on github.com. '
-                 f"Trend lines cover the last {WINDOW_DAYS} days.</p>")
-        tabs.append(_tab("github", "GitHub", body))
+        pulls += (f'<p class="muted">Tiles and values link to the matching search on github.com. '
+                  f"Trend lines cover the last {WINDOW_DAYS} days.</p>")
+    if content := _subtabs("github", [("", "Pull requests", pulls),
+                                      ("repos", "Repositories", _repos(store, int(now) - WINDOW_DAYS * 86400))]):
+        tabs.append(_tab("github", "GitHub", content))
+    footlinks = ""
     for source, rows in sorted(by_source.items()):
-        tabs.append(_tab(source, source, f'<p class="muted">Last {WINDOW_DAYS} days.</p>' + _generic(rows)))
+        link, panel = _tab(source, source, f'<p class="muted">Last {WINDOW_DAYS} days.</p>' + _generic(rows))
+        if source == "collector":  # about the dashboard itself: linked from the header, not a tab
+            footlinks, link = ' <a class="muted" href="#collector">Collector status</a>', ""
+        tabs.append((link, panel))
 
     page = PAGE.replace("%UPDATED%", time.strftime("%Y-%m-%d %H:%M", time.gmtime())).replace(
         "%TABS%", "".join(t[0] for t in tabs)).replace(
         "%PANELS%", "".join(t[1] for t in tabs) or "<p>No data yet.</p>").replace(
+        "%FOOTLINKS%", footlinks).replace(
         "%ALERTS%", _alerts_aside(alerts)).replace("%ALERTBTN%", _alerts_button(alerts))
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)

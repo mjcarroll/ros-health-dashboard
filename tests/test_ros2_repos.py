@@ -33,9 +33,10 @@ def test_release_status_picks_tag_on_branch_and_records_daily(monkeypatch, tmp_p
 
 
 def test_package_and_release_status_are_peer_views():
-    html = _subtabs("jazzy", "<p>pk</p>", "<p>rel</p>")
+    packages, release = ("", "Packages", "<p>pk</p>"), ("release", "Release", "<p>rel</p>")
+    html = _subtabs("jazzy", [packages, release])
     assert 'href="#jazzy"' in html and 'href="#jazzy/release"' in html
-    assert _subtabs("jazzy", "<p>pk</p>", "") == "<p>pk</p>"
+    assert _subtabs("jazzy", [packages, ("release", "Release", "")]) == "<p>pk</p>"
 
 
 def test_version_branch_matches_tags_that_were_never_merged_back():

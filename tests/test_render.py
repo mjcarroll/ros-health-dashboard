@@ -26,7 +26,7 @@ def test_tab_order_is_importance_order(tmp_path):
                  b("ci.ros2.org", "nightly", "n", 1, 1), b("build.ros2.org", "Lci", "l", 1, 1)],
                 [Observation("rosdistro", "open_prs", 4)])
     labels = re.findall(r'<a role="tab" href="#[^"]+">([^<]+)', text)
-    assert labels == ["ci.ros2.org", "Rolling (Rci)", "Lyrical (Lci)", "Jazzy (Jci)", "GitHub"]
+    assert labels == ["CI", "Rolling", "Lyrical", "Jazzy", "GitHub"]
 
 
 def test_sparse_section_shows_only_days_with_builds(tmp_path):

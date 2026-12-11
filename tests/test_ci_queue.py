@@ -104,7 +104,7 @@ def test_render_queue_tab(tmp_path):
     for ts in (now - 900, now):
         store.write(ts, collect())
     text = render(store, str(tmp_path / "site")).read_text()
-    assert 'id="queue"' in text and "github.com/ros2/rviz/pull/12" in text and "rviz#12" in text and "octocat" in text
+    assert 'id="ci"' in text and "github.com/ros2/rviz/pull/12" in text and "rviz#12" in text and "octocat" in text
     assert "PR already merged" in text
     assert "started by <b>launcher-user</b>" in text
     assert 'class="chip passed" href="https://ci.ros2.org/job/ci_windows/9/"' in text
