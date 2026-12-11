@@ -28,7 +28,7 @@ PAGE = """<!doctype html>
 <title>ROS 2 health</title>
 <script>document.documentElement.classList.add('js')</script>
 <style>
-:root { --fg:#1a1a1a; --bg:#fff; --muted:#666; --line:#2563eb; --rule:#e5e5e5;
+:root { color-scheme:light dark; --fg:#1a1a1a; --bg:#fff; --muted:#666; --line:#2563eb; --rule:#e5e5e5;
   --ok-bg:#dafbe1; --ok:#1a7f37; --warn-bg:#fff8c5; --warn:#9a6700; --bad-bg:#ffebe9; --bad:#cf222e;
   --off-bg:#eaeef2; --off:#57606a; --run-bg:#ddf4ff; --run:#0969da; --infra-bg:#f3e8ff; --infra:#8250df; }
 @media (prefers-color-scheme: dark) {
@@ -39,6 +39,13 @@ PAGE = """<!doctype html>
 body { font:15px system-ui,sans-serif; color:var(--fg); background:var(--bg); max-width:70rem; margin:2rem auto; padding:0 1rem; }
 h1 { margin-bottom:.25rem; } h2 { margin-top:1.5rem; } h3 { margin-bottom:.4rem; }
 table { border-collapse:collapse; }
+a { color:var(--line); }  /* browser default link colors are unreadable on the dark background */
+table.repos { width:100%; font-size:.93em; }
+table.repos tr:first-child td { font-size:.85em; color:var(--muted); }
+table.repos td:not(:first-child) { text-align:right; white-space:nowrap; width:9.5rem; }
+table.repos td svg { margin-left:.6rem; }
+table.repos a { color:var(--fg); text-decoration:none; } table.repos a:hover { color:var(--line); text-decoration:underline; }
+table.repos tr:not(:first-child):hover { background:var(--off-bg); }
 td { padding:.4rem .5rem; border-bottom:1px solid var(--rule); }
 td.v { text-align:right; font-variant-numeric:tabular-nums; }
 svg { stroke:var(--line); fill:none; stroke-width:1.5; vertical-align:middle; }
@@ -545,7 +552,7 @@ def _repos(store: Store, since: int) -> str:
         cells = "".join(f'<td class="v">{_fmt(m[k][-1][1]) if m.get(k) else "-"} {_spark(m.get(k, []), 80)}</td>'
                         for k, _ in cols)
         trs.append(f'<tr><td><a href="https://github.com/{repo}">{html.escape(repo)}</a></td>{cells}</tr>')
-    return f'<div class="scroll"><table class="sortable">{head}{"".join(trs)}</table></div>'
+    return f'<div class="scroll"><table class="sortable repos">{head}{"".join(trs)}</table></div>'
 
 
 def _generic(rows: list[dict]) -> str:
