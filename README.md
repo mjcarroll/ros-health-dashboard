@@ -10,7 +10,7 @@ Top-line health dashboard for the ROS 2 project. It answers "is the project heal
 
 ## Architecture
 
-- **Collectors** run on a GitHub Actions cron. Each implements `collect() -> list[Observation]` and is enabled in a config file. Adding a data source means adding a collector.
+- **Collectors** run in a small Fly.io service (`rhd serve`, `fly.toml`): the CI queue every minute, served live at `/queue`, and everything else hourly. GitHub Actions renders and publishes the page. First-time setup: `deploy/fly-setup.sh <env-file>`; after that, `fly deploy --ha=false`. Each implements `collect() -> list[Observation]` and is enabled in a config file. Adding a data source means adding a collector.
 - **Storage**: Cloudflare D1 (SQLite). Only top-line rollups go here, never raw logs or per-test history. Schema is a generic `observation(ts, source, metric, labels_json, value)` table plus a small number of current-state tables.
 - **Dashboard**: static site rendered from D1 by the workflow and published to Pages/Cloudflare. No Grafana.
 - **Secrets** (Actions): `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, optionally a GitHub PAT (the built-in `GITHUB_TOKEN` is enough for public reads of `ros/rosdistro`).

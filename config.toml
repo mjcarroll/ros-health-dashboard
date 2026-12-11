@@ -98,3 +98,7 @@ rosdistro_days_since_merge_warn = 1.0
 rosdistro_days_since_merge_bad = 3.0
 nightly_consecutive_failures_warn = 2
 nightly_consecutive_failures_bad = 4
+
+# The Fly.io service (rhd serve). The page replaces its built-in CI queue snapshot with this one.
+[live]
+queue_url = "https://ros-health-collectors.fly.dev/queue"

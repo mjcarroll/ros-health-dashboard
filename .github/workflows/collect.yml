@@ -2,15 +2,14 @@ name: collect
 
 on:
   schedule:
-    - cron: "17 * * * *"
-    # CI queue only, to keep that tab fresher than the hourly collection.
-    - cron: "2,32,47 * * * *"
+    # Render and publish only; the Fly.io service does the collecting.
+    - cron: "45 * * * *"
   workflow_dispatch:
     inputs:
       collect:
-        description: "Collect from Jenkins/GitHub first (untick to only re-render and deploy)"
+        description: "Collect from Jenkins/GitHub first (normally the Fly.io service does this)"
         type: boolean
-        default: true
+        default: false
       only:
         description: "Only run these collector types (comma-separated, e.g. github_repo); empty = all"
         type: string
@@ -57,9 +56,9 @@ jobs:
           python-version: "3.13"
       - run: pip install -e '.[graph]'
       - run: rhd collect ${ONLY:+--only "$ONLY"}
-        if: github.event.inputs.collect != 'false'
+        if: github.event.inputs.collect == 'true'
         env:
-          ONLY: ${{ github.event.inputs.only || (github.event.schedule == '2,32,47 * * * *' && 'ci_queue') || '' }}
+          ONLY: ${{ github.event.inputs.only }}
           RHD_FORCE: ${{ github.event.inputs.force }}
       - run: rhd render --out site
       # A problem fetching graph data must not stop the dashboard from deploying.

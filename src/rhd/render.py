@@ -170,13 +170,16 @@ function show() {
 }
 addEventListener('hashchange', show);
 show();
-[].forEach.call(document.querySelectorAll('time.age'), function (t) {
-  var minutes = Math.max(0, Math.round((Date.now() - new Date(t.dateTime)) / 60000));
-  t.title = t.textContent;
-  t.textContent = minutes < 90 ? minutes + ' min ago' : Math.round(minutes / 60) + ' h ago';
-});
+function ages(root) {
+  [].forEach.call(root.querySelectorAll('time.age'), function (t) {
+    var minutes = Math.max(0, Math.round((Date.now() - new Date(t.dateTime)) / 60000));
+    t.title = t.textContent;
+    t.textContent = minutes < 90 ? minutes + ' min ago' : Math.round(minutes / 60) + ' h ago';
+  });
+}
+ages(document);
 
-[].forEach.call(document.querySelectorAll('table.sortable'), function (table) {
+function sortable(table) {
   var heads = [].slice.call(table.rows[0].cells);
   heads.forEach(function (th, col) {
     th.tabIndex = 0;
@@ -200,6 +203,32 @@ show();
     th.addEventListener('click', sort);
     th.addEventListener('keydown', function (e) { if (e.key === 'Enter') sort(); });
   });
+}
+[].forEach.call(document.querySelectorAll('table.sortable'), sortable);
+
+// Replace the built-in snapshot with the live one; if the service is unreachable, keep what is there.
+[].forEach.call(document.querySelectorAll('[data-live]'), function (box) {
+  function refresh() {
+    if (document.hidden) return;
+    fetch(box.dataset.live).then(function (r) { return r.ok ? r.text() : Promise.reject(r.status); })
+      .then(function (body) {
+        var sorted = box.querySelector('td[aria-sort]'), col = sorted && sorted.cellIndex;
+        var up = sorted && sorted.getAttribute('aria-sort') === 'ascending';
+        box.innerHTML = body;
+        ages(box);
+        [].forEach.call(box.querySelectorAll('table.sortable'), function (table) {
+          sortable(table);
+          if (!sorted) return;
+          var head = table.rows[0].cells[col];
+          if (!head) return;
+          head.click();
+          if ((head.getAttribute('aria-sort') === 'ascending') !== up) head.click();
+        });
+      }).catch(function () {});
+  }
+  refresh();
+  setInterval(refresh, 60000);
+  addEventListener('visibilitychange', refresh);
 });
 
 // Alert dismissal lives in this browser only. A dismissed alert stays hidden until it gets worse
@@ -837,7 +866,8 @@ def _tab(slug: str, label: str, content: str, failing: int = 0) -> tuple[str, st
     return link, f'<section class="panel" id="{slug}"><h2>{html.escape(label)}</h2>{content}</section>'
 
 
-def render(store: Store, out_dir: str, thresholds: Thresholds | None = None) -> Path:
+def render(store: Store, out_dir: str, thresholds: Thresholds | None = None,
+           live_queue_url: str | None = None) -> Path:
     now = time.time()
     thresholds = thresholds or Thresholds()
     alerts = evaluate(store, now, thresholds)
@@ -857,8 +887,10 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None) -> 
     if jobs:
         table, failing = _matrix(jobs, now)
         nightlies = LEGEND + table + _tests(store, CI_SERVER, now)
-    if content := _subtabs("ci", [("", "Nightlies", nightlies),
-                                  ("queue", "Queue", _ci_queue(store, int(now) - WINDOW_DAYS * 86400))]):
+    queued = _ci_queue(store, int(now) - WINDOW_DAYS * 86400)
+    if queued and live_queue_url:
+        queued = f'<div data-live="{html.escape(live_queue_url)}">{queued}</div>'
+    if content := _subtabs("ci", [("", "Nightlies", nightlies), ("queue", "Queue", queued)]):
         tabs.append(_tab("ci", "CI", content, failing))
 
     for distro, view, label in DISTROS:

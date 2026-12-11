@@ -10,6 +10,7 @@ from .models import Build, FailureSnapshot, Observation
 from .store import statements
 from .alerts import Thresholds, evaluate
 from .render import render
+from .serve import serve
 from .store import open_store
 
 
@@ -105,11 +106,18 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--config", default="config.toml")
     a = sub.add_parser("alerts", help="print firing alerts; exit 2 if any are 'bad'")
     a.add_argument("--config", default="config.toml")
+    s = sub.add_parser("serve", help="run the collectors on a schedule and serve the live CI queue")
+    s.add_argument("--config", default="config.toml")
+    s.add_argument("--port", type=int, default=8080)
     args = p.parse_args(argv)
 
+    if args.cmd == "serve":
+        serve(load_config(args.config), args.config, args.db, args.port)
+        return 0
     if args.cmd == "collect":
         return collect(args.config, args.db, args.only.split(",") if args.only else None)
-    thresholds = Thresholds.from_config(load_config(args.config).get("alerts"))
+    config = load_config(args.config)
+    thresholds = Thresholds.from_config(config.get("alerts"))
     store = open_store(args.db)
     if args.cmd == "alerts":
         found = evaluate(store, time.time(), thresholds)
@@ -117,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[{a.severity}] {a.tab}: {a.title}" + (f" ({a.detail})" if a.detail else ""))
         print(f"{len(found)} alert(s)")
         return 2 if any(a.severity == "bad" for a in found) else 0
-    print(render(store, args.out, thresholds))
+    print(render(store, args.out, thresholds, config.get("live", {}).get("queue_url")))
     return 0
 
 
