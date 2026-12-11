@@ -5,7 +5,7 @@ import urllib.request
 from pathlib import Path
 from typing import Protocol
 
-from .models import Build, BuildClass, Observation, TestFailures
+from .models import Build, BuildClass, Observation, QueueSnapshot, TestFailures
 
 SCHEMA_DIR = Path(__file__).resolve().parents[2] / "schema"
 
@@ -22,6 +22,7 @@ INSERT_TEST_FAILURE = (
     "INSERT OR REPLACE INTO test_failure (server, job, number, ts, class, name, age, since) "
     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
 )
+INSERT_QUEUE_SNAPSHOT = "INSERT OR REPLACE INTO queue_snapshot (source, ts, data) VALUES (?, ?, ?)"
 INSERT_BUILD_CLASS = (
     "INSERT OR REPLACE INTO build_class (server, job, number, ts, kind, reason) VALUES (?, ?, ?, ?, ?, ?)"
 )
@@ -44,6 +45,8 @@ def statements(ts: int, records: list) -> list[tuple[str, list]]:
             out.append((INSERT_TEST_FETCH, [r.server, r.job, r.number, r.ts]))
             out += [(INSERT_TEST_FAILURE, [r.server, r.job, r.number, r.ts, cls, name, age, since])
                     for cls, name, age, since in r.cases]
+        elif isinstance(r, QueueSnapshot):
+            out.append((INSERT_QUEUE_SNAPSHOT, [r.source, ts, r.data]))
         elif isinstance(r, BuildClass):
             out.append((INSERT_BUILD_CLASS, [r.server, r.job, r.number, r.ts, r.kind, r.reason]))
         elif isinstance(r, Build):

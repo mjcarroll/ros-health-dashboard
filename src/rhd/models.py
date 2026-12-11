@@ -80,6 +80,14 @@ class TestFailures:
 
 
 @dataclass(frozen=True)
+class QueueSnapshot:
+    """The current state of a queue, as JSON; replaces the previous snapshot of the same source."""
+
+    source: str
+    data: str
+
+
+@dataclass(frozen=True)
 class BuildClass:
     """Classification of a FAILURE build: infrastructure vs. a real failure."""
 

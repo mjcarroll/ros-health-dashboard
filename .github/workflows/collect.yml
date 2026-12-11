@@ -3,6 +3,8 @@ name: collect
 on:
   schedule:
     - cron: "17 * * * *"
+    # CI queue only, to keep that tab fresher than the hourly collection.
+    - cron: "2,32,47 * * * *"
   workflow_dispatch:
     inputs:
       collect:
@@ -57,7 +59,7 @@ jobs:
       - run: rhd collect ${ONLY:+--only "$ONLY"}
         if: github.event.inputs.collect != 'false'
         env:
-          ONLY: ${{ github.event.inputs.only }}
+          ONLY: ${{ github.event.inputs.only || (github.event.schedule == '2,32,47 * * * *' && 'ci_queue') || '' }}
           RHD_FORCE: ${{ github.event.inputs.force }}
       - run: rhd render --out site
       - uses: actions/upload-pages-artifact@v3

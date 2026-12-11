@@ -64,6 +64,9 @@ table.sortable td[aria-sort="descending"]::after { content:" ▼"; }
 .subtabs a { padding:.35rem 0; color:var(--muted); text-decoration:none; border-bottom:2px solid transparent; }
 .subtabs a[aria-selected="true"] { color:var(--fg); border-bottom-color:var(--line); font-weight:600; }
 
+table.ciqueue td { vertical-align:top; font-size:.9em; } table.ciqueue td.warn { color:var(--warn); }
+a.chip { display:inline-block; white-space:nowrap; margin:0 .15rem .15rem 0; padding:0 .4rem; border-radius:.3rem; text-decoration:none; }
+a.chip.running { background:var(--run-bg); color:var(--run); } a.chip.waiting { background:var(--off-bg); color:var(--off); }
 table.matrix { border-collapse:separate; border-spacing:2px; font-size:.85em; }
 .matrix th { font-weight:500; color:var(--muted); padding:.1rem .2rem; text-align:center; white-space:nowrap; }
 .matrix th.job { text-align:left; position:sticky; left:0; background:var(--bg); padding-right:.75rem; }
@@ -152,6 +155,11 @@ function show() {
 }
 addEventListener('hashchange', show);
 show();
+[].forEach.call(document.querySelectorAll('time.age'), function (t) {
+  var minutes = Math.max(0, Math.round((Date.now() - new Date(t.dateTime)) / 60000));
+  t.title = t.textContent;
+  t.textContent = minutes < 90 ? minutes + ' min ago' : Math.round(minutes / 60) + ' h ago';
+});
 
 [].forEach.call(document.querySelectorAll('table.sortable'), function (table) {
   var heads = [].slice.call(table.rows[0].cells);
@@ -159,7 +167,7 @@ show();
     th.tabIndex = 0;
     function sort() {
       var rows = [].slice.call(table.rows, 1);
-      var text = function (r) { return r.cells[col].textContent.trim(); };
+      var text = function (r) { var c = r.cells[col]; return c.dataset.sort || c.textContent.trim(); };
       var numeric = rows.every(function (r) { return text(r) === '-' || !isNaN(parseFloat(text(r))); });
       // Numbers start largest first, names A to Z; a second click reverses.
       var current = th.getAttribute('aria-sort');
@@ -673,6 +681,90 @@ def _queue(repo: str, rows: list[dict], now: float, t: Thresholds, flag_stale: b
             f'<div class="tiles">{"".join(out)}</div><table class="facts">{"".join(facts)}</table>')
 
 
+def _span(seconds: float | None) -> str:
+    if seconds is None:
+        return "?"
+    minutes = round(seconds / 60)
+    return f"{minutes} min" if minutes < 90 else f"{minutes / 60:.1f} h"
+
+
+def _platform(job: str) -> str:
+    return re.sub(r"^(test_)?ci_", "", job).replace("_", " ")
+
+
+def _ci_queue(store: Store, since: int) -> str:
+    found = store.query("SELECT ts, data FROM queue_snapshot WHERE source = 'ci_queue'")
+    if not found:
+        return ""
+    taken, data = found[0]["ts"], json.loads(found[0]["data"])
+    series: dict[str, list] = defaultdict(list)
+    for r in store.query(
+        "SELECT ts, labels, value FROM observation WHERE source = 'ci_queue' AND metric = 'waiting' "
+        "AND ts >= ? ORDER BY ts", [since]):
+        series[json.loads(r["labels"])["pool"]].append((r["ts"], r["value"]))
+
+    stamp = datetime.fromtimestamp(taken, timezone.utc)
+    age = f'<time class="age" datetime="{stamp.isoformat()}">at {stamp:%Y-%m-%d %H:%M} UTC</time>'
+    out = f'<p class="muted">Snapshot of <a href="https://{CI_SERVER}">{CI_SERVER}</a> taken {age}.</p>'
+
+    rows = "".join(
+        f'<tr><td>{html.escape(p["name"])}</td><td class="v">{p["busy"]} / {p["agents"]}</td>'
+        f'<td class="v">{p["offline"] or ""}</td><td class="v">{p["waiting"]}</td>'
+        f'<td class="v">{_span(p["oldest_s"]) if p["waiting"] else ""}</td>'
+        f'<td>{_spark(series.get(p["name"], []))}</td></tr>'
+        for p in data["pools"] if p["agents"] or p["offline"] or p["waiting"])
+    out += ('<h3>Capacity</h3><div class="scroll"><table><tr><th>Pool</th><th>Busy agents</th><th>Offline</th>'
+            f'<th>Waiting</th><th>Longest wait</th><th>Waiting, last {WINDOW_DAYS} days</th></tr>{rows}</table></div>')
+
+    requests = data["requests"]
+    seen: dict[tuple, int] = defaultdict(int)
+
+    def identity(q, job):
+        return (tuple((p["repo"], p["number"]) for p in q["prs"]), q["distro"], q["packages"], job["job"])
+
+    for q in requests:
+        for key in {identity(q, j) for j in q["jobs"] if q["prs"]}:
+            seen[key] += 1
+
+    def finish(q):
+        etas = [j["eta_s"] for j in q["jobs"]]
+        return None if None in etas else max(etas)
+
+    trs = []
+    # Longest-waiting requests first; fully running ones sink to the bottom.
+    for q in sorted(requests, key=lambda q: -max((j["seconds"] for j in q["jobs"] if j["state"] == "waiting"),
+                                                 default=-1)):
+        what = "<br>".join(
+            f'<a href="https://github.com/{html.escape(p["repo"])}/pull/{p["number"]}">'
+            f'{html.escape(p["repo"])}#{p["number"]}</a> {html.escape(p["title"])}' for p in q["prs"]
+        ) or html.escape(", ".join(q["branches"]) or q["jobs"][0]["job"])
+        what += f'<br><span class="muted">{html.escape(q["distro"])}: {html.escape(q["packages"])}</span>'
+        authors = "<br>".join(html.escape(a) for a in dict.fromkeys(p["author"] for p in q["prs"]) if a)
+        chips = " ".join(
+            f'<a class="chip {j["state"]}" href="{html.escape(j["url"])}" '
+            f'title="{j["state"]} for {_span(j["seconds"])}">{"●" if j["state"] == "running" else "○"} '
+            f'{html.escape(_platform(j["job"]))}</a>' for j in sorted(q["jobs"], key=lambda j: j["job"]))
+        waits = [j["seconds"] for j in q["jobs"] if j["state"] == "waiting"]
+        notes = []
+        if q["prs"] and all(p["state"] in ("merged", "closed") for p in q["prs"]):
+            notes.append("PR already " + " / ".join(sorted({p["state"] for p in q["prs"]})))
+        if q["prs"] and any(seen[identity(q, j)] > 1 for j in q["jobs"]):
+            notes.append("same build queued twice")
+        eta = finish(q)
+        trs.append(
+            f'<tr><td>{what}</td><td>{authors}</td><td>{chips}</td>'
+            f'<td class="v" data-sort="{max(waits, default=0)}">{_span(max(waits)) if waits else ""}</td>'
+            f'<td class="v" data-sort="{eta if eta is not None else 10**9}">{_span(eta)}</td>'
+            f'<td class="warn">{"<br>".join(notes)}</td></tr>')
+    if not trs:
+        return out + "<h3>Pull requests</h3><p>Nothing queued or running.</p>"
+    return out + (
+        '<h3>Pull requests</h3><p class="muted">● running, ○ waiting. "Done in" is a rough estimate from '
+        'typical build times, as of the snapshot.</p><div class="scroll"><table class="sortable ciqueue">'
+        "<tr><td>Pull request</td><td>Author</td><td>Platforms</td><td>Waiting</td><td>Done in</td>"
+        f'<td>Note</td></tr>{"".join(trs)}</table></div>')
+
+
 def _tab(slug: str, label: str, content: str, failing: int = 0) -> tuple[str, str]:
     badge = f'<span class="badge" title="jobs whose latest build failed">{failing} ✗</span>' if failing else ""
     link = f'<a role="tab" href="#{slug}">{html.escape(label)}{badge}</a>'
@@ -698,6 +790,9 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None) -> 
     if jobs:
         table, failing = _matrix(jobs, now)
         tabs.append(_tab("ci", CI_SERVER, LEGEND + table + _tests(store, CI_SERVER, now), failing))
+
+    if content := _ci_queue(store, int(now) - WINDOW_DAYS * 86400):
+        tabs.append(_tab("queue", "CI queue", content))
 
     for distro, view, label in DISTROS:
         jobs = matrices.pop((BUILD_SERVER, view), None)
@@ -729,7 +824,7 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None) -> 
     for r in store.query(
         "SELECT ts, source, metric, labels, value FROM observation WHERE ts >= ? "
         "ORDER BY source, metric, labels, ts", [int(now) - WINDOW_DAYS * 86400]):
-        if r["source"] not in ("repo_status", "build_queue", "ros2_repos", "release_status"):  # drawn above
+        if r["source"] not in ("repo_status", "build_queue", "ros2_repos", "release_status", "ci_queue"):  # drawn above
             by_source[r["source"]].append(r)
 
     # rosdistro first, then every other GitHub repo ("owner/name") that is being tracked.

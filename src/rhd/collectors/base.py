@@ -1,6 +1,6 @@
 from typing import Protocol
 
-from ..models import Build, FailureSnapshot, Observation
+from ..models import Build, FailureSnapshot, Observation, QueueSnapshot
 
 
 class Collector(Protocol):
@@ -9,12 +9,13 @@ class Collector(Protocol):
 
     name: str
 
-    def collect(self) -> list[Observation | Build | FailureSnapshot]: ...
+    def collect(self) -> list[Observation | Build | FailureSnapshot | QueueSnapshot]: ...
 
 
 def _registry() -> dict[str, type]:
     # Imported lazily so a collector's dependencies load only when enabled.
     from .build_queue import BuildQueueCollector
+    from .ci_queue import CiQueueCollector
     from .github_repo import GithubRepoCollector
     from .jenkins import JenkinsCollector
     from .ros2_repos import ReleaseStatusCollector, Ros2ReposCollector
@@ -27,6 +28,7 @@ def _registry() -> dict[str, type]:
         "jenkins": JenkinsCollector,
         "repo_status": RepoStatusCollector,
         "build_queue": BuildQueueCollector,
+        "ci_queue": CiQueueCollector,
         "ros2_repos": Ros2ReposCollector,
         "release_status": ReleaseStatusCollector,
     }
