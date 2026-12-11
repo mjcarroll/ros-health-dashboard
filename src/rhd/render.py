@@ -147,7 +147,7 @@ table.facts a { color:var(--fg); }
 <header class="top"><h1>ROS 2 health</h1>%ALERTBTN%</header>
 <p class="muted">Updated %UPDATED% UTC.</p>
 %ALERTS%
-<nav class="tabs" role="tablist">%TABS%</nav>
+<nav class="tabs" role="tablist">%TABS%<a href="graph/">Dependency graph →</a></nav>
 %PANELS%
 <script>
 function show() {

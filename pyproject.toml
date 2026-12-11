@@ -6,7 +6,8 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest"]
+graph = ["numpy", "pyyaml"]
+dev = ["pytest", "numpy", "pyyaml"]
 
 [project.scripts]
 rhd = "rhd.cli:main"
@@ -17,6 +18,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+rhd = ["graph.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

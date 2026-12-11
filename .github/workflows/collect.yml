@@ -55,13 +55,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install -e .
+      - run: pip install -e '.[graph]'
       - run: rhd collect ${ONLY:+--only "$ONLY"}
         if: github.event.inputs.collect != 'false'
         env:
           ONLY: ${{ github.event.inputs.only || (github.event.schedule == '2,32,47 * * * *' && 'ci_queue') || '' }}
           RHD_FORCE: ${{ github.event.inputs.force }}
       - run: rhd render --out site
+      # A problem fetching graph data must not stop the dashboard from deploying.
+      - run: python -m rhd.graph --out site/graph/index.html
+        continue-on-error: true
+        timeout-minutes: 10
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

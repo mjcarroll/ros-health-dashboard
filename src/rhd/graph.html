@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ROS Dependency Graph</title>
+<meta name="claude:search" content="Interactive WebGL map of the dependency graph of released ROS Rolling and Lyrical packages, colored by build status, with build, build tool, runtime and test dependencies shown separately. Search or click a package to see what it depends on and what depends on it, and find which build failures block the most packages.">
+<style>
+  :root { --bg:#0b0e14; --panel:#141923ee; --ink:#e6eaf2; --dim:#8b95a7; --line:#2a3242;
+          --ok:#4c8dd6; --stale:#e3c34a; --root:#ff4d5e; --blocked:#ff9a3c; --up:#4be0c0; --down:#d27bff;
+          --tBuild:#5aa9ff; --tTool:#b58cff; --tExec:#5fd38d; --tTest:#ff7fb0; --tBoth:#c3ccdc; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; overflow:hidden; background:var(--bg); color:var(--ink);
+              font:13px/1.45 system-ui,sans-serif; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; touch-action:none; }
+  #labels { pointer-events:none; }
+  .panel { position:fixed; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; }
+  #side { top:12px; left:12px; width:280px; max-height:calc(100% - 24px); overflow:auto; }
+  #info { top:12px; right:12px; width:290px; max-height:calc(100% - 24px); overflow:auto; display:none; }
+  h1 { font-size:15px; margin:0 0 2px; } h2 { font-size:11px; text-transform:uppercase; letter-spacing:.07em; color:var(--dim); margin:14px 0 6px; }
+  .dim { color:var(--dim); }
+  input[type=search] { width:100%; margin-top:10px; padding:7px 9px; background:#0b0e14; color:var(--ink); border:1px solid var(--line); border-radius:6px; font:inherit; }
+  button { font:inherit; color:var(--ink); background:#0b0e14; border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; }
+  button[aria-pressed=true] { background:#3b5a8c; color:#fff; }
+  .line { display:flex; justify-content:space-between; align-items:center; margin-top:10px; }
+  h2 + .line { margin-top:0; }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+  .seg button { border:0; border-radius:0; }
+  .seg button + button { border-left:1px solid var(--line); }
+  button.action { border-color:transparent; background:none; color:var(--dim); text-decoration:underline; }
+  .switches { margin-top:8px; padding-top:7px; border-top:1px solid var(--line); }
+  .switches label { justify-content:space-between; padding:2px 0; }
+  .switch { appearance:none; width:28px; height:16px; margin:0; border-radius:8px; background:#333c4e; position:relative; cursor:pointer; flex:none; }
+  .switch::after { content:''; position:absolute; top:2px; left:2px; width:12px; height:12px; border-radius:50%; background:#fff; transition:left .12s; }
+  .switch:checked { background:#4c8dd6; }
+  .switch:checked::after { left:14px; }
+  .row { display:flex; gap:6px; margin-top:10px; flex-wrap:wrap; }
+  label { display:flex; align-items:center; gap:7px; cursor:pointer; padding:1px 0; }
+  .dot { width:10px; height:10px; border-radius:50%; flex:none; }
+  .bar { width:14px; height:3px; border-radius:2px; flex:none; }
+  .count { margin-left:auto; color:var(--dim); font-variant-numeric:tabular-nums; }
+  ul { list-style:none; margin:0; padding:0; }
+  li button { display:flex; gap:7px; align-items:center; width:100%; border:0; background:none; padding:2px 0; text-align:left; }
+  li button:hover { color:#fff; text-decoration:underline; }
+  li span.name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #tip { position:fixed; pointer-events:none; background:#000d; border:1px solid var(--line); border-radius:6px; padding:4px 8px; display:none; white-space:nowrap; }
+  #error { display:none; position:fixed; inset:40% 20%; text-align:center; }
+  @media (max-width:700px) { #side { width:210px; max-height:45%; } #info { top:auto; bottom:12px; right:12px; left:12px; width:auto; max-height:40%; } }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas><canvas id="labels"></canvas>
+<div class="panel" id="side">
+  <a class="dim" href="../">← ROS 2 health</a>
+  <h1>ROS dependency graph</h1>
+  <div class="dim" id="meta"></div>
+  <div class="line"><div class="seg" id="distros" role="group" aria-label="Distro"></div></div>
+  <input type="search" id="q" placeholder="Find a package…  ( / )" autocomplete="off" aria-label="Find a package">
+  <ul id="results"></ul>
+  <h2>Layout</h2>
+  <div class="line">
+    <div class="seg" role="group" aria-label="Layout">
+      <button id="mForce" aria-pressed="true" title="Bubbles of packages from the same project">Projects</button>
+      <button id="mLayers" aria-pressed="false" title="Left to right by depth of dependencies">Layers</button>
+    </div>
+    <button id="mReset" class="action">Reset view</button>
+  </div>
+  <h2>Dependency types</h2>
+  <div id="types"></div>
+  <div class="switches">
+    <label>Show edges<input type="checkbox" role="switch" class="switch" id="mEdges" checked></label>
+    <label>Color edges by type<input type="checkbox" role="switch" class="switch" id="mType"></label>
+  </div>
+  <h2>Build status (Ubuntu amd64)</h2>
+  <div id="legend"></div>
+  <h2>Failures blocking the most</h2>
+  <ul id="blockers"></ul>
+</div>
+<div class="panel" id="info"></div>
+<div id="tip"></div>
+<div id="error">This page needs WebGL, which is not available in this browser.</div>
+<script>
+const DATA = /*DATA*/null;
+// bit, label, color variable
+const TYPES = [[1, 'Build', '--tBuild'], [2, 'Build tool', '--tTool'], [4, 'Runtime', '--tExec'], [8, 'Test', '--tTest']];
+let D, N, E, distro, types = 1 | 2 | 4, byType = false;
+const STATES = [
+  ['Built', '--ok'], ['Only an older version built', '--stale'],
+  ['Unbuilt: all dependencies built', '--root'], ['Unbuilt: blocked by a dependency', '--blocked']];
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+const COL = STATES.map(s => rgb(css(s[1]))), UP = rgb(css('--up')), DOWN = rgb(css('--down'));
+const $ = id => document.getElementById(id);
+
+// adjacency of the enabled dependency types: lists of [neighbour, type mask]
+let out, inn, baseSize, bySize;
+function adjacency() {
+  out = Array.from({length: N}, () => []); inn = Array.from({length: N}, () => []);
+  for (let k = 0; k < E; k++) {
+    const [a, b, m] = [D.edges[3*k], D.edges[3*k+1], D.edges[3*k+2]];
+    if (m & types) { out[a].push([b, m]); inn[b].push([a, m]); }
+  }
+}
+const BOTH = rgb(css('--tBoth')), TCOL = TYPES.map(x => rgb(css(x[2])));
+function typeColor(m) {
+  const on = m & types;
+  if (on & 2) return TCOL[1];
+  if ((on & 5) === 5) return BOTH;
+  if (on & 1) return TCOL[0];
+  return on & 4 ? TCOL[2] : TCOL[3];
+}
+
+const glc = $('gl'), lc = $('labels'), ctx = lc.getContext('2d');
+const gl = glc.getContext('webgl', {antialias: true, alpha: false, preserveDrawingBuffer: true});
+if (!gl) { $('error').style.display = 'block'; throw new Error('no webgl'); }
+
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p); return p;
+}
+// a/b are the two layouts; the GPU interpolates between them with uniform t.
+const VS = `
+attribute vec2 a, b; attribute vec4 color; attribute float size;
+uniform float t, scale, dpr; uniform vec2 center, view; varying vec4 vColor; varying float vSize;
+void main() {
+  vec2 p = (mix(a, b, t) - center) * scale;
+  gl_Position = vec4(p / (view * 0.5), 0.0, 1.0);
+  vSize = size * dpr * clamp(sqrt(scale * 2.2), 0.7, 2.6);
+  gl_PointSize = vSize; vColor = color;
+}`;
+const nodeProg = program(VS, `
+precision mediump float; varying vec4 vColor; varying float vSize;
+void main() {
+  float r = length(gl_PointCoord - 0.5) * vSize;
+  float alpha = clamp(vSize * 0.5 - r, 0.0, 1.0) * vColor.a;
+  if (alpha <= 0.0) discard;
+  gl_FragColor = vec4(vColor.rgb, alpha);
+}`);
+const edgeProg = program(VS, `
+precision mediump float; varying vec4 vColor; void main() { gl_FragColor = vColor; }`);
+
+const buf = () => gl.createBuffer();
+const nodes = {a: buf(), b: buf(), color: buf(), size: buf()};
+const lines = {a: buf(), b: buf(), color: buf()};
+function fill(b, data) { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); }
+function geometry() {
+  fill(nodes.a, new Float32Array(D.force)); fill(nodes.b, new Float32Array(D.layers));
+  for (const [b, src] of [[lines.a, D.force], [lines.b, D.layers]]) {
+    const v = new Float32Array(E * 4);
+    for (let k = 0; k < E; k++) for (let end = 0; end < 2; end++) {
+      const n = D.edges[3*k + end];
+      v[4*k + 2*end] = src[2*n]; v[4*k + 2*end + 1] = src[2*n+1];
+    }
+    fill(b, v);
+  }
+}
+
+let selected = -1, hover = -1, showEdges = true, t = 0, target = 0;
+const visible = [true, true, true, true];
+let upSet = new Set(), downSet = new Set();
+const cam = {x: 0, y: 0, scale: 1};
+
+function reach(start, adj) {
+  const seen = new Set(), stack = [start];
+  while (stack.length) for (const [j] of adj[stack.pop()]) if (j !== start && !seen.has(j)) { seen.add(j); stack.push(j); }
+  return seen;
+}
+
+function recolor() {
+  const c = new Float32Array(N * 4), s = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const st = D.state[i];
+    let col = COL[st], alpha = st === 0 ? 0.75 : 1, size = baseSize[i] + (st >= 2 ? 1.5 : 0);
+    if (selected >= 0) {
+      if (i === selected) { col = [1, 1, 1]; size = baseSize[i] + 7; alpha = 1; }
+      else if (upSet.has(i) || downSet.has(i)) alpha = 1;
+      else alpha = 0.08;
+    }
+    if (!visible[st] && i !== selected) alpha = 0.04;
+    c.set([...col, alpha], i * 4); s[i] = size;
+  }
+  fill(nodes.color, c); fill(nodes.size, s);
+
+  const ec = new Float32Array(E * 8);
+  const dim = [0.55, 0.65, 0.85];
+  for (let k = 0; k < E; k++) {
+    const a = D.edges[3*k], b = D.edges[3*k+1], m = D.edges[3*k+2];
+    if (!(m & types)) continue;  // stays fully transparent
+    let col = byType ? typeColor(m) : dim;
+    // in the Projects view, lines between bubbles are faded so the bubbles stay readable
+    const level = target ? 0.03 : D.group[a] === D.group[b] ? 0.12 : 0.018;
+    let alpha = showEdges ? level * (byType ? 2 : 1) : 0;
+    if (!visible[D.state[a]] || !visible[D.state[b]]) alpha *= 0.15;
+    if (selected >= 0) {
+      const up = (a === selected || upSet.has(a)) && upSet.has(b);
+      const down = (b === selected || downSet.has(b)) && downSet.has(a);
+      if (up) { col = UP; alpha = a === selected ? 0.85 : 0.22; }
+      else if (down) { col = DOWN; alpha = b === selected ? 0.85 : 0.22; }
+      else alpha = showEdges ? 0.008 : 0;
+      if (byType && (up || down)) col = typeColor(m);
+    }
+    ec.set([...col, alpha, ...col, alpha], k * 8);
+  }
+  fill(lines.color, ec);
+  draw();
+}
+
+function attrib(p, name, b, size) {
+  const loc = gl.getAttribLocation(p, name);
+  if (loc < 0) return;
+  gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+}
+function uniforms(p) {
+  const u = n => gl.getUniformLocation(p, n);
+  gl.uniform1f(u('t'), t); gl.uniform1f(u('scale'), cam.scale); gl.uniform1f(u('dpr'), devicePixelRatio);
+  gl.uniform2f(u('center'), cam.x, cam.y); gl.uniform2f(u('view'), innerWidth, innerHeight);
+}
+const pos = i => [D.force[2*i] * (1-t) + D.layers[2*i] * t, D.force[2*i+1] * (1-t) + D.layers[2*i+1] * t];
+const screen = i => { const [x, y] = pos(i); return [innerWidth/2 + (x - cam.x) * cam.scale, innerHeight/2 - (y - cam.y) * cam.scale]; };
+
+let queued = false;
+function draw() { if (!queued) { queued = true; requestAnimationFrame(render); } }
+function render() {
+  queued = false;
+  if (Math.abs(target - t) > 0.001) { t += (target - t) * 0.12; draw(); } else t = target;
+  gl.viewport(0, 0, glc.width, glc.height);
+  gl.clearColor(...rgb(css('--bg')), 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.useProgram(edgeProg); uniforms(edgeProg);
+  for (let i = 0; i < 8; i++) gl.disableVertexAttribArray(i);
+  attrib(edgeProg, 'a', lines.a, 2); attrib(edgeProg, 'b', lines.b, 2); attrib(edgeProg, 'color', lines.color, 4);
+  gl.drawArrays(gl.LINES, 0, E * 2);
+  gl.useProgram(nodeProg); uniforms(nodeProg);
+  for (let i = 0; i < 8; i++) gl.disableVertexAttribArray(i);
+  attrib(nodeProg, 'a', nodes.a, 2); attrib(nodeProg, 'b', nodes.b, 2);
+  attrib(nodeProg, 'color', nodes.color, 4); attrib(nodeProg, 'size', nodes.size, 1);
+  gl.drawArrays(gl.POINTS, 0, N);
+  drawLabels();
+}
+
+function drawLabels() {
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+  ctx.clearRect(0, 0, innerWidth, innerHeight);
+  ctx.font = '11px system-ui,sans-serif'; ctx.textBaseline = 'middle';
+  let order = bySize;
+  if (selected >= 0) order = [selected, ...bySize.filter(i => upSet.has(i) || downSet.has(i))];
+  const placed = [], limit = Math.min(90, 18 * Math.max(1, cam.scale * 1.6));
+  const fade = Math.max(0, 1 - t * 2);  // project bubbles only exist in the Projects view
+  if (fade > 0) {
+    ctx.globalAlpha = fade; ctx.textAlign = 'center';
+    ctx.font = '600 12px system-ui,sans-serif';
+    for (const g of D.groups) {
+      const x = innerWidth/2 + (g.x - cam.x) * cam.scale, y = innerHeight/2 - (g.y - cam.y) * cam.scale, r = g.r * cam.scale;
+      ctx.lineWidth = 1; ctx.strokeStyle = '#ffffff30';
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.stroke();
+      const text = r > 28 ? `${g.name} · ${g.count}` : g.name, w = ctx.measureText(text).width, ty = y - r - 2;
+      placed.push([x - w/2, ty - 8, x + w/2, ty + 8]);
+      ctx.lineWidth = 4; ctx.strokeStyle = '#0b0e14ee'; ctx.strokeText(text, x, ty);
+      ctx.fillStyle = '#fff'; ctx.fillText(text, x, ty);
+    }
+    ctx.globalAlpha = 1; ctx.textAlign = 'start'; ctx.font = '11px system-ui,sans-serif';
+  }
+  const first = placed.length;
+  for (const i of order) {
+    if (placed.length - first >= limit) break;
+    if (!visible[D.state[i]] && i !== selected) continue;
+    const [x, y] = screen(i);
+    if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) continue;
+    const w = ctx.measureText(D.names[i]).width, box = [x + 8, y - 7, x + 8 + w, y + 7];
+    if (placed.some(p => box[0] < p[2] && box[2] > p[0] && box[1] < p[3] && box[3] > p[1])) continue;
+    placed.push(box);
+    ctx.lineWidth = 3; ctx.strokeStyle = '#0b0e14dd'; ctx.strokeText(D.names[i], x + 8, y);
+    ctx.fillStyle = i === selected ? '#fff' : '#c9d1e0'; ctx.fillText(D.names[i], x + 8, y);
+  }
+}
+
+function item(i, extra) {  // extra: optional right-aligned note
+  const li = document.createElement('li'), b = document.createElement('button');
+  const dot = document.createElement('span'); dot.className = 'dot'; dot.style.background = `var(${STATES[D.state[i]][1]})`;
+  const name = document.createElement('span'); name.className = 'name'; name.textContent = D.names[i];
+  b.append(dot, name);
+  if (extra !== undefined) { const c = document.createElement('span'); c.className = 'count'; c.textContent = extra; b.append(c); }
+  b.onclick = () => select(i, true); li.append(b); return li;
+}
+
+function select(i, center) {
+  selected = i;
+  upSet = i < 0 ? new Set() : reach(i, out); downSet = i < 0 ? new Set() : reach(i, inn);
+  const info = $('info');
+  info.style.display = i < 0 ? 'none' : 'block';
+  setHash();
+  if (i >= 0) {
+    info.innerHTML = `<h1></h1><div class="dim" id="iRepo"></div><div id="iState"></div>
+      <div style="margin-top:8px"><span style="color:var(--up)">●</span> ${upSet.size} upstream (it needs)<br>
+      <span style="color:var(--down)">●</span> ${downSet.size} downstream (need it)</div>
+      <div class="row"><button id="iClose">Clear</button></div>`;
+    info.querySelector('h1').textContent = D.names[i];
+    $('iRepo').textContent = `repo: ${D.repos[i]} · ${D.groups[D.group[i]].name}`;
+    $('iState').textContent = STATES[D.state[i]][0];
+    $('iClose').onclick = () => select(-1);
+    for (const [title, list] of [['Direct dependencies', out[i]], ['Direct dependents', inn[i]]]) {
+      const h = document.createElement('h2'); h.textContent = `${title} (${list.length})`;
+      const ul = document.createElement('ul');
+      [...list].sort(([a], [b]) => D.state[b] - D.state[a] || D.names[a].localeCompare(D.names[b]))
+        .forEach(([j, m]) => ul.append(item(j, TYPES.filter(x => m & x[0]).map(x => x[1].toLowerCase().replace('build tool', 'tool')).join(' · '))));
+      info.append(h, ul);
+    }
+    if (center) { const [x, y] = pos(i); cam.x = x; cam.y = y; cam.scale = Math.max(cam.scale, fitScale() * 1.8); }
+  }
+  recolor();
+}
+
+function fitScale() { return Math.min(innerWidth - (innerWidth > 700 ? 320 : 0), innerHeight) / 2100; }
+function reset() { cam.scale = fitScale(); cam.x = innerWidth > 700 ? -150 / cam.scale : 0; cam.y = 0; draw(); }
+function resize() {
+  for (const c of [glc, lc]) { c.width = innerWidth * devicePixelRatio; c.height = innerHeight * devicePixelRatio; }
+  draw();
+}
+
+function nearest(mx, my) {
+  let best = -1, bd = 144;
+  for (let i = 0; i < N; i++) {
+    if (!visible[D.state[i]]) continue;
+    const [x, y] = screen(i), d = (x - mx) ** 2 + (y - my) ** 2;
+    if (d < bd) { bd = d; best = i; }
+  }
+  return best;
+}
+function zoom(f, mx, my) {
+  const s = Math.min(30, Math.max(0.08, cam.scale * f)), dx = mx - innerWidth/2, dy = innerHeight/2 - my;
+  cam.x += dx / cam.scale - dx / s; cam.y += dy / cam.scale - dy / s; cam.scale = s; draw();
+}
+const pointers = new Map(); let moved = 0, pinch = 0;
+lc.style.pointerEvents = 'auto';
+lc.addEventListener('pointerdown', e => { lc.setPointerCapture(e.pointerId); pointers.set(e.pointerId, [e.clientX, e.clientY]); if (pointers.size === 1) moved = 0; pinch = 0; });
+lc.addEventListener('pointermove', e => {
+  const prev = pointers.get(e.pointerId);
+  if (prev) {
+    pointers.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pointers.size === 2) {
+      const [p, q] = [...pointers.values()], d = Math.hypot(p[0]-q[0], p[1]-q[1]);
+      if (pinch) zoom(d / pinch, (p[0]+q[0])/2, (p[1]+q[1])/2);
+      pinch = d; moved = 99;
+    } else {
+      const dx = e.clientX - prev[0], dy = e.clientY - prev[1];
+      moved += Math.abs(dx) + Math.abs(dy); cam.x -= dx / cam.scale; cam.y += dy / cam.scale; draw();
+    }
+    $('tip').style.display = 'none';
+    return;
+  }
+  hover = nearest(e.clientX, e.clientY);
+  const tip = $('tip');
+  tip.style.display = hover < 0 ? 'none' : 'block';
+  lc.style.cursor = hover < 0 ? 'grab' : 'pointer';
+  if (hover >= 0) { tip.textContent = `${D.names[hover]} · ${D.down[hover]} downstream`; tip.style.left = e.clientX + 12 + 'px'; tip.style.top = e.clientY + 12 + 'px'; }
+});
+const end = e => { if (pointers.delete(e.pointerId) && e.type === 'pointerup' && moved < 5) select(nearest(e.clientX, e.clientY)); };
+lc.addEventListener('pointerup', end); lc.addEventListener('pointercancel', end);
+lc.addEventListener('wheel', e => { e.preventDefault(); zoom(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY); }, {passive: false});
+
+function setHash() {
+  const h = '#' + distro + (selected < 0 ? '' : '-' + D.names[selected].replace(/_/g, '-'));
+  try { history.replaceState(null, '', h); } catch (e) {}
+}
+function checkbox(parent, checked, swatch, label, count, onchange) {
+  const l = document.createElement('label');
+  l.innerHTML = `<input type="checkbox">${swatch}${label}<span class="count">${count.toLocaleString()}</span>`;
+  const box = l.querySelector('input'); box.checked = checked; box.onchange = () => onchange(box.checked);
+  $(parent).append(l);
+}
+function panel() {
+  let shown = 0;
+  for (let k = 0; k < E; k++) if (D.edges[3*k+2] & types) shown++;
+  $('meta').textContent = `${N.toLocaleString()} packages · ${shown.toLocaleString()} dependencies shown · ${D.generated}`;
+}
+function load(name) {
+  const keep = selected >= 0 ? D.names[selected] : null;
+  distro = name; D = DATA[name]; N = D.names.length; E = D.edges.length / 3;
+  baseSize = D.down.map(d => 3.5 + Math.pow(d, 0.4) * 0.7);
+  bySize = [...Array(N).keys()].sort((a, b) => D.down[b] - D.down[a]);
+  adjacency(); geometry(); panel();
+  for (const id of ['legend', 'types', 'blockers', 'results']) $(id).replaceChildren();
+  STATES.forEach(([label, v], s) => checkbox('legend', visible[s], `<span class="dot" style="background:var(${v})"></span>`,
+    label, D.state.filter(x => x === s).length, on => { visible[s] = on; recolor(); }));
+  for (const [bit, label, v] of TYPES) {
+    let count = 0;
+    for (let k = 0; k < E; k++) if (D.edges[3*k+2] & bit) count++;
+    checkbox('types', types & bit, `<span class="bar" style="background:var(${v})"></span>`, label, count,
+      on => { types = on ? types | bit : types & ~bit; adjacency(); panel(); select(selected); });
+  }
+  [...Array(N).keys()].filter(i => D.blocks[i] > 0).sort((a, b) => D.blocks[b] - D.blocks[a]).slice(0, 15)
+    .forEach(i => $('blockers').append(item(i, D.blocks[i])));
+  for (const b of $('distros').children) b.setAttribute('aria-pressed', b.dataset.distro === name);
+  $('q').value = '';
+  select(keep ? D.names.indexOf(keep) : -1);  // same package stays selected across distros
+}
+for (const name of Object.keys(DATA)) {
+  const b = document.createElement('button');
+  b.dataset.distro = name; b.textContent = name[0].toUpperCase() + name.slice(1);
+  b.onclick = () => load(name);
+  $('distros').append(b);
+}
+function matches(q) {
+  return [...Array(N).keys()].filter(i => D.names[i].includes(q))
+    .sort((a, b) => (D.names[b] === q) - (D.names[a] === q) || D.down[b] - D.down[a]).slice(0, 8);
+}
+$('q').oninput = e => { const q = e.target.value.trim().toLowerCase(); $('results').replaceChildren(...(q ? matches(q).map(i => item(i)) : [])); };
+$('q').onkeydown = e => { if (e.key === 'Enter') { const m = matches(e.target.value.trim().toLowerCase()); if (m.length) select(m[0], true); } };
+addEventListener('keydown', e => {
+  if (e.key === '/' && document.activeElement !== $('q')) { e.preventDefault(); $('q').focus(); }
+  if (e.key === 'Escape') { $('q').value = ''; $('results').replaceChildren(); select(-1); }
+});
+function mode(m) { target = m; $('mForce').setAttribute('aria-pressed', !m); $('mLayers').setAttribute('aria-pressed', !!m); recolor(); }
+$('mForce').onclick = () => mode(0); $('mLayers').onclick = () => mode(1);
+$('mEdges').onchange = e => { showEdges = e.target.checked; recolor(); };
+$('mType').onchange = e => { byType = e.target.checked; recolor(); };
+$('mReset').onclick = () => { select(-1); reset(); };
+addEventListener('resize', resize);
+function fromHash() {
+  const [, name, pkg] = location.hash.match(/^#([a-z]+)(?:-(.+))?$/) || [];
+  load(DATA[name] ? name : Object.keys(DATA)[0]);
+  const i = pkg ? D.names.findIndex(n => n.replace(/_/g, '-') === pkg) : -1;
+  if (i >= 0) select(i, true);
+}
+resize(); reset(); fromHash();
+</script>
+</body>
+</html>

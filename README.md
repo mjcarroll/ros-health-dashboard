@@ -24,6 +24,10 @@ Top-line health dashboard for the ROS 2 project. It answers "is the project heal
 - Be gentle with Jenkins: the collectors look back 2 days / 6 builds per job and cap per-run report and console fetches.
 - Jenkins collection logic is reused from the `ci-observability` branch of `mjcarroll/ros2` (`export.py`, `buildfarm.py`, `github.py`), copied rather than depended on.
 
+## Dependency graph
+
+`python -m rhd.graph` writes a WebGL map of the released packages of Rolling and Lyrical to `site/graph/`: grouped by project or layered by depth, colored by amd64 build status, with build, build tool, runtime and test dependencies shown separately. It is rebuilt from the rosdistro cache and status pages on every deploy and stores nothing.
+
 ## Status
 
 Live: rosdistro queue, nightly matrices (ci.ros2.org and the Rci/Lci/Jci/Hci views), per-distro package status. Tracking: https://github.com/mjcarroll/ros-project-management/issues/42
