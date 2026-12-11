@@ -64,9 +64,19 @@ table.sortable td[aria-sort="descending"]::after { content:" ▼"; }
 .subtabs a { padding:.35rem 0; color:var(--muted); text-decoration:none; border-bottom:2px solid transparent; }
 .subtabs a[aria-selected="true"] { color:var(--fg); border-bottom-color:var(--line); font-weight:600; }
 
-table.ciqueue td { vertical-align:top; font-size:.9em; } table.ciqueue td.warn { color:var(--warn); }
-a.chip { display:inline-block; white-space:nowrap; margin:0 .15rem .15rem 0; padding:0 .4rem; border-radius:.3rem; text-decoration:none; }
-a.chip.running { background:var(--run-bg); color:var(--run); } a.chip.waiting { background:var(--off-bg); color:var(--off); }
+table.ciqueue { width:100%; table-layout:fixed; min-width:42rem; }
+table.ciqueue tr:first-child td { font-size:.8em; color:var(--muted); }
+table.ciqueue td { padding:.45rem .5rem; }
+table.ciqueue td:not(:first-child) { width:6.2rem; text-align:center; }
+table.ciqueue .title { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--fg); text-decoration:none; }
+table.ciqueue a.title:hover { text-decoration:underline; }
+table.ciqueue .sub { display:block; font-size:.8em; color:var(--muted); margin-top:.1rem; }
+table.ciqueue .sub a { color:var(--muted); }
+.tag { background:var(--warn-bg); color:var(--warn); border-radius:.3rem; padding:0 .35rem; white-space:nowrap; }
+.chip { display:inline-block; white-space:nowrap; border-radius:.3rem; padding:.1rem .4rem; text-decoration:none; font-weight:400; font-variant-numeric:tabular-nums; }
+a.chip { display:block; font-size:.85em; }
+.chip.running { background:var(--run-bg); color:var(--run); } .chip.waiting { background:var(--off-bg); color:var(--off); }
+div.tile .n small { font-size:.9rem; font-weight:400; color:var(--muted); } div.tile svg { margin-top:.35rem; width:100%; height:28px; }
 table.matrix { border-collapse:separate; border-spacing:2px; font-size:.85em; }
 .matrix th { font-weight:500; color:var(--muted); padding:.1rem .2rem; text-align:center; white-space:nowrap; }
 .matrix th.job { text-align:left; position:sticky; left:0; background:var(--bg); padding-right:.75rem; }
@@ -688,8 +698,32 @@ def _span(seconds: float | None) -> str:
     return f"{minutes} min" if minutes < 90 else f"{minutes / 60:.1f} h"
 
 
+# ci.ros2.org job suffix -> column heading, in display order. Anything else gets its own column.
+PLATFORMS = {"linux": "Linux", "linux-aarch64": "aarch64", "linux-rhel": "RHEL", "windows": "Windows"}
+POOL_LABELS = {"linux": "Linux", "linux_aarch64": "Linux aarch64", "windows-container": "Windows"}
+
+
 def _platform(job: str) -> str:
-    return re.sub(r"^(test_)?ci_", "", job).replace("_", " ")
+    return re.sub(r"^(test_)?ci_", "", job)
+
+
+def _pool_tiles(pools: list[dict], series: dict[str, list]) -> str:
+    out = []
+    for p in sorted(pools, key=lambda p: list(POOL_LABELS).index(p["name"]) if p["name"] in POOL_LABELS else 99):
+        if not (p["agents"] or p["offline"] or p["waiting"]):
+            continue
+        detail = f'{p["busy"]} of {p["agents"]} agents busy'
+        if p["offline"]:
+            detail += f', {p["offline"]} offline'
+        if p["waiting"]:
+            detail += f' · longest wait {_span(p["oldest_s"])}'
+        points = series.get(p["name"], [])
+        out.append(
+            f'<div class="tile{" warn" if p["offline"] else ""}">'
+            f'<span class="l">{html.escape(POOL_LABELS.get(p["name"], p["name"]))}</span>'
+            f'<span class="n">{p["waiting"]} <small>waiting</small></span>'
+            f'<span class="l">{detail}</span>{_spark(points, 200) if len(points) > 1 else ""}</div>')
+    return f'<div class="tiles">{"".join(out)}</div>'
 
 
 def _ci_queue(store: Store, since: int) -> str:
@@ -705,23 +739,19 @@ def _ci_queue(store: Store, since: int) -> str:
 
     stamp = datetime.fromtimestamp(taken, timezone.utc)
     age = f'<time class="age" datetime="{stamp.isoformat()}">at {stamp:%Y-%m-%d %H:%M} UTC</time>'
-    out = f'<p class="muted">Snapshot of <a href="https://{CI_SERVER}">{CI_SERVER}</a> taken {age}.</p>'
-
-    rows = "".join(
-        f'<tr><td>{html.escape(p["name"])}</td><td class="v">{p["busy"]} / {p["agents"]}</td>'
-        f'<td class="v">{p["offline"] or ""}</td><td class="v">{p["waiting"]}</td>'
-        f'<td class="v">{_span(p["oldest_s"]) if p["waiting"] else ""}</td>'
-        f'<td>{_spark(series.get(p["name"], []))}</td></tr>'
-        for p in data["pools"] if p["agents"] or p["offline"] or p["waiting"])
-    out += ('<h3>Capacity</h3><div class="scroll"><table><tr><th>Pool</th><th>Busy agents</th><th>Offline</th>'
-            f'<th>Waiting</th><th>Longest wait</th><th>Waiting, last {WINDOW_DAYS} days</th></tr>{rows}</table></div>')
+    out = (f'<p class="muted">Snapshot of <a href="https://{CI_SERVER}">{CI_SERVER}</a> taken {age}.</p>'
+           + _pool_tiles(data["pools"], series))
 
     requests = data["requests"]
-    seen: dict[tuple, int] = defaultdict(int)
+    if not requests:
+        return out + "<p>Nothing queued or running.</p>"
+    present = {_platform(j["job"]) for q in requests for j in q["jobs"]}
+    columns = [c for c in PLATFORMS if c in present] + sorted(present - set(PLATFORMS))
 
     def identity(q, job):
         return (tuple((p["repo"], p["number"]) for p in q["prs"]), q["distro"], q["packages"], job["job"])
 
+    seen: dict[tuple, int] = defaultdict(int)
     for q in requests:
         for key in {identity(q, j) for j in q["jobs"] if q["prs"]}:
             seen[key] += 1
@@ -731,38 +761,53 @@ def _ci_queue(store: Store, since: int) -> str:
         return None if None in etas else max(etas)
 
     trs = []
-    # Longest-waiting requests first; fully running ones sink to the bottom.
-    for q in sorted(requests, key=lambda q: -max((j["seconds"] for j in q["jobs"] if j["state"] == "waiting"),
-                                                 default=-1)):
-        what = "<br>".join(
-            f'<a href="https://github.com/{html.escape(p["repo"])}/pull/{p["number"]}">'
-            f'{html.escape(p["repo"])}#{p["number"]}</a> {html.escape(p["title"])}' for p in q["prs"]
-        ) or html.escape(", ".join(q["branches"]) or q["jobs"][0]["job"])
-        what += f'<br><span class="muted">{html.escape(q["distro"])}: {html.escape(q["packages"])}</span>'
-        authors = "<br>".join(html.escape(a) for a in dict.fromkeys(p["author"] for p in q["prs"]) if a)
-        chips = " ".join(
-            f'<a class="chip {j["state"]}" href="{html.escape(j["url"])}" '
-            f'title="{j["state"]} for {_span(j["seconds"])}">{"●" if j["state"] == "running" else "○"} '
-            f'{html.escape(_platform(j["job"]))}</a>' for j in sorted(q["jobs"], key=lambda j: j["job"]))
-        waits = [j["seconds"] for j in q["jobs"] if j["state"] == "waiting"]
-        notes = []
+    # Soonest to finish first: the order in which results will arrive.
+    for q in sorted(requests, key=lambda q: (finish(q) is None, finish(q) or 0)):
+        tags = []
         if q["prs"] and all(p["state"] in ("merged", "closed") for p in q["prs"]):
-            notes.append("PR already " + " / ".join(sorted({p["state"] for p in q["prs"]})))
+            tags.append("PR already " + " / ".join(sorted({p["state"] for p in q["prs"]})))
         if q["prs"] and any(seen[identity(q, j)] > 1 for j in q["jobs"]):
-            notes.append("same build queued twice")
-        eta = finish(q)
-        trs.append(
-            f'<tr><td>{what}</td><td>{authors}</td><td>{chips}</td>'
-            f'<td class="v" data-sort="{max(waits, default=0)}">{_span(max(waits)) if waits else ""}</td>'
-            f'<td class="v" data-sort="{eta if eta is not None else 10**9}">{_span(eta)}</td>'
-            f'<td class="warn">{"<br>".join(notes)}</td></tr>')
-    if not trs:
-        return out + "<h3>Pull requests</h3><p>Nothing queued or running.</p>"
+            tags.append("queued twice")
+        if q["prs"]:
+            first = q["prs"][0]
+            title = html.escape(first["title"])
+            more = f" +{len(q['prs']) - 1} more" if len(q["prs"]) > 1 else ""
+            links = ", ".join(
+                f'<a href="https://github.com/{html.escape(p["repo"])}/pull/{p["number"]}">'
+                f'{html.escape(p["repo"].split("/")[-1])}#{p["number"]}</a>' for p in q["prs"])
+            authors = ", ".join(html.escape(a) for a in dict.fromkeys(p["author"] for p in q["prs"]) if a)
+            head = (f'<a class="title" title="{title}" href="https://github.com/{html.escape(first["repo"])}'
+                    f'/pull/{first["number"]}">{title or links}</a>')
+            meta = [links + more, authors]
+        else:
+            name = html.escape(", ".join(q["branches"]) or q["jobs"][0]["job"])
+            head, meta = f'<span class="title" title="{name}">{name}</span>', []
+        scope = html.escape(f'{q["distro"]} · {q["packages"]}')
+        meta.append(scope)
+        sub = " · ".join(m for m in meta if m) + "".join(f' <span class="tag">{t}</span>' for t in tags)
+
+        cells = []
+        for column in columns:
+            jobs = [j for j in q["jobs"] if _platform(j["job"]) == column]
+            if not jobs:
+                cells.append('<td class="p" data-sort="-"></td>')
+                continue
+            job = max(jobs, key=lambda j: j["eta_s"] or 0)
+            running = job["state"] == "running"
+            tip = f'{"running" if running else "waiting"} for {_span(job["seconds"])}'
+            cells.append(
+                f'<td class="p" data-sort="{job["eta_s"] if job["eta_s"] is not None else "-"}">'
+                f'<a class="chip {job["state"]}" href="{html.escape(job["url"])}" title="{tip}">'
+                f'{"▶" if running else "◷"} {_span(job["eta_s"])}</a></td>')
+        trs.append(f'<tr><td class="pr">{head}<span class="sub">{sub}</span></td>{"".join(cells)}</tr>')
+
+    heads = "".join(f"<td>{html.escape(PLATFORMS.get(c, c))}</td>" for c in columns)
     return out + (
-        '<h3>Pull requests</h3><p class="muted">● running, ○ waiting. "Done in" is a rough estimate from '
-        'typical build times, as of the snapshot.</p><div class="scroll"><table class="sortable ciqueue">'
-        "<tr><td>Pull request</td><td>Author</td><td>Platforms</td><td>Waiting</td><td>Done in</td>"
-        f'<td>Note</td></tr>{"".join(trs)}</table></div>')
+        '<h3>Pull requests</h3><p class="legend muted"><span><b class="chip running">▶</b> running</span>'
+        '<span><b class="chip waiting">◷</b> waiting for an agent</span>'
+        "<span>Times are a rough estimate of how long until that platform finishes.</span></p>"
+        f'<div class="scroll"><table class="sortable ciqueue"><tr><td>Pull request</td>{heads}</tr>'
+        f'{"".join(trs)}</table></div>')
 
 
 def _tab(slug: str, label: str, content: str, failing: int = 0) -> tuple[str, str]:

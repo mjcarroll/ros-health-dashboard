@@ -89,7 +89,7 @@ def test_render_queue_tab(tmp_path):
     for ts in (now - 900, now):
         store.write(ts, collect())
     text = render(store, str(tmp_path / "site")).read_text()
-    assert 'id="queue"' in text and "ros2/rviz#12" in text and "octocat" in text
+    assert 'id="queue"' in text and "github.com/ros2/rviz/pull/12" in text and "rviz#12" in text and "octocat" in text
     assert "PR already merged" in text
     assert "<b>crash" not in text  # PR titles are escaped
     assert 'href="#ci_queue"' not in text  # not duplicated as a generic tab
