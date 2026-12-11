@@ -8,11 +8,13 @@ import argparse
 import gzip
 import html
 import json
+import os
 import re
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -48,23 +50,80 @@ def get(url):
 def load_packages(distro):
     raw = gzip.decompress(get(f"http://repo.ros2.org/rosdistro_cache/{distro}-cache.yaml.gz"))
     cache = yaml.load(raw, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
-    repo_of, project = {}, {}
+    repo_of, project, info = {}, {}, {}
     for repo, v in cache["distribution_file"][0]["repositories"].items():
         rel = v.get("release") or {}
         if "version" in rel:
-            for p in rel.get("packages", [repo]):
+            source = v.get("source") or v.get("doc") or {}
+            packages = rel.get("packages", [repo])
+            tag = rel.get("tags", {}).get("release", "")
+            info[repo] = {
+                "url": source.get("url", ""),
+                "version": rel["version"],
+                "release_url": rel.get("url", ""),
+                "release_tag": tag.replace("{package}", packages[0]).replace("{version}", rel["version"]),
+            }
+            for p in packages:
                 repo_of[p] = repo
                 project[p] = project_of(repo, v)
-    deps = {}
+    deps, maintainers = {}, {}
     for name, xml in cache["release_package_xmls"].items():
         if name in repo_of:
             root = ET.fromstring(xml.encode())
+            maintainers[name] = [((e.text or "").strip(), e.get("email", "").strip())
+                                 for e in root.findall("maintainer")]
             found = deps[name] = {}
             for e in root:
                 if e.tag in DEP_TAGS and e.text:
                     key = e.text.strip()
                     found[key] = found.get(key, 0) | DEP_TAGS[e.tag]
-    return {n: (repo_of[n], d, project[n]) for n, d in deps.items()}
+    return {n: (repo_of[n], d, project[n], {**info[repo_of[n]], "maintainers": maintainers[n]})
+            for n, d in deps.items()}
+
+
+def release_dates(repos, token=None, batch=50):
+    """repo -> unix time its released version was first imported into the release repository.
+
+    That is the date of bloom's `upstream/<version>` tag. The `release/...` tag is only a
+    fallback: it moves on every rebloom, such as an OS migration. Needs GITHUB_TOKEN;
+    without one (or for release repositories outside GitHub) there is no date."""
+    token = token or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        print("  no GITHUB_TOKEN: release dates omitted")
+        return {}
+    target = "target{... on Commit{committedDate} ... on Tag{tagger{date}}}"
+    wanted = []
+    for repo, info in sorted(repos.items()):
+        m = re.match(r"https://github\.com/([^/]+)/([^/]+?)(?:\.git)?/?$", info["release_url"])
+        if m:
+            upstream = "refs/tags/upstream/" + info["version"].rsplit("-", 1)[0]
+            wanted.append((repo, *m.groups(), upstream, "refs/tags/" + info["release_tag"]))
+    dates = {}
+    for start in range(0, len(wanted), batch):
+        chunk = wanted[start:start + batch]
+        query = "".join(
+            f"r{i}: repository(owner:{json.dumps(owner)}, name:{json.dumps(name)}) {{"
+            f"u: ref(qualifiedName:{json.dumps(up)}) {{{target}}} "
+            f"r: ref(qualifiedName:{json.dumps(rel)}) {{{target}}} }} "
+            for i, (_, owner, name, up, rel) in enumerate(chunk))
+        request = urllib.request.Request(
+            "https://api.github.com/graphql", json.dumps({"query": f"{{{query}}}"}).encode(),
+            {"Authorization": f"bearer {token}", "User-Agent": "ros-health-dashboard"})
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                data = json.load(response).get("data") or {}
+        except OSError as error:  # dates are optional; the graph is still useful without them
+            print(f"  release dates: {error}")
+            continue
+        for i, (repo, *_) in enumerate(chunk):
+            found = data.get(f"r{i}") or {}
+            ref = found.get("u") or found.get("r")
+            if ref:
+                t = ref["target"]
+                stamp = t.get("committedDate") or (t.get("tagger") or {}).get("date")
+                if stamp:
+                    dates[repo] = int(datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp())
+    return dates
 
 
 def load_status(distro):
@@ -235,7 +294,16 @@ def build_distro(distro):
           f"states ok/stale/root/blocked={[state.count(s) for s in range(4)]}")
     top = sorted(range(len(names)), key=lambda i: -blocks[i])[:5]
     print("  top blockers:", [(names[i], blocks[i]) for i in top])
+    repos = {pkgs[p][0]: pkgs[p][3] for p in names}
+    dates = release_dates(repos)
+    print(f"  release dates for {len(dates)}/{len(repos)} repositories")
+    people = sorted({m for p in names for m in pkgs[p][3]["maintainers"]})
+    person = {m: i for i, m in enumerate(people)}
     return {
+        "people": people,
+        "maintainers": [[person[m] for m in pkgs[p][3]["maintainers"]] for p in names],
+        # repository -> [source url, released version, unix time of that version or null]
+        "repoInfo": {r: [i["url"], i["version"], dates.get(r)] for r, i in repos.items()},
         "generated": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
         "names": names,
         "repos": [pkgs[p][0] for p in names],

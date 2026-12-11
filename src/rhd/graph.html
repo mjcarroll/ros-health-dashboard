@@ -19,6 +19,11 @@
   #info { top:12px; right:12px; width:290px; max-height:calc(100% - 24px); overflow:auto; display:none; }
   h1 { font-size:15px; margin:0 0 2px; } h2 { font-size:11px; text-transform:uppercase; letter-spacing:.07em; color:var(--dim); margin:14px 0 6px; }
   .dim { color:var(--dim); }
+  a { color:#7fb8ff; text-decoration:none; } a:hover { text-decoration:underline; }
+  a.dim { color:var(--dim); }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:3px 10px; margin:8px 0 0; }
+  dt { color:var(--dim); } dd { margin:0; overflow-wrap:anywhere; }
+  .links { display:flex; gap:12px; flex-wrap:wrap; margin-top:8px; }
   input[type=search] { width:100%; margin-top:10px; padding:7px 9px; background:#0b0e14; color:var(--ink); border:1px solid var(--line); border-radius:6px; font:inherit; }
   button { font:inherit; color:var(--ink); background:#0b0e14; border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; }
   button[aria-pressed=true] { background:#3b5a8c; color:#fff; }
@@ -289,6 +294,44 @@ function item(i, extra) {  // extra: optional right-aligned note
   b.onclick = () => select(i, true); li.append(b); return li;
 }
 
+// only http(s) and mailto links: these URLs come from third-party package metadata
+function link(text, href) {
+  const a = document.createElement('a');
+  a.textContent = text;
+  if (/^(https?:|mailto:)/.test(href)) { a.href = href; if (!href.startsWith('mailto:')) { a.target = '_blank'; a.rel = 'noopener'; } }
+  return a;
+}
+function ago(seconds) {
+  const days = Math.max(0, Math.floor((Date.now() / 1000 - seconds) / 86400));
+  if (days < 1) return 'today';
+  if (days < 60) return `${days} day${days > 1 ? 's' : ''} ago`;
+  if (days < 730) return `${Math.floor(days / 30.4)} months ago`;
+  return `${Math.floor(days / 365.25)} years ago`;
+}
+function details(i) {
+  const name = D.names[i], [url, version, released] = D.repoInfo[D.repos[i]];
+  const box = document.createElement('div'), dl = document.createElement('dl');
+  const row = (label, ...content) => {
+    const dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = label; dd.append(...content); dl.append(dt, dd);
+  };
+  row('Version', version);
+  if (released) row('Released', `${ago(released)} (${new Date(released * 1000).toISOString().slice(0, 10)})`);
+  const people = D.maintainers[i].map(p => D.people[p]);
+  if (people.length) {
+    row(people.length > 1 ? 'Maintainers' : 'Maintainer',
+      ...people.flatMap(([who, email], k) => [k ? ', ' : '', email ? link(who, 'mailto:' + email) : who]));
+  }
+  const links = document.createElement('div'); links.className = 'links';
+  const repo = url.replace(/\.git$/, '').replace(/\/$/, '');
+  if (repo) links.append(link('Source', repo));
+  if (repo.startsWith('https://github.com/')) links.append(link('Issues', repo + '/issues'), link('PRs', repo + '/pulls'));
+  const L = distro[0].toUpperCase();
+  links.append(link('Build job', `https://build.ros2.org/view/${L}bin_uR64/job/${L}bin_uR64__${name}__ubuntu_resolute_amd64__binary/`),
+    link('ROS Index', `https://index.ros.org/p/${name}/#${distro}`));
+  box.append(dl, links);
+  return box;
+}
 function select(i, center) {
   selected = i;
   upSet = i < 0 ? new Set() : reach(i, out); downSet = i < 0 ? new Set() : reach(i, inn);
@@ -304,6 +347,7 @@ function select(i, center) {
     $('iRepo').textContent = `repo: ${D.repos[i]} · ${D.groups[D.group[i]].name}`;
     $('iState').textContent = STATES[D.state[i]][0];
     $('iClose').onclick = () => select(-1);
+    $('iState').after(details(i));
     for (const [title, list] of [['Direct dependencies', out[i]], ['Direct dependents', inn[i]]]) {
       const h = document.createElement('h2'); h.textContent = `${title} (${list.length})`;
       const ul = document.createElement('ul');
