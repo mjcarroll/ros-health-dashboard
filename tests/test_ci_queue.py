@@ -30,6 +30,15 @@ class Client:
                     "estimatedDuration": 3_000_000, "actions": actions(7)}}]},
                 {"assignedLabels": [{"name": "linux_aarch64"}], "offline": True, "executors": [{}]},
             ]}
+        if path.startswith("/job/ci_launcher/7/"):
+            return {"actions": [{"causes": [{"userId": "launcher-user"}]}]}
+        if "tree=builds" in path:
+            if not path.startswith("/job/ci_windows/"):
+                return {"builds": []}
+            return {"builds": [
+                {"number": 9, "result": "SUCCESS", "duration": 60_000, "actions": actions(7)},
+                {"number": 8, "result": "FAILURE", "duration": 60_000, "actions": actions(7)},
+                {"number": 6, "result": "FAILURE", "duration": 60_000, "actions": actions(999)}]}
         assert path.startswith("/job/ci_linux/")
         return {"lastBuild": {"estimatedDuration": 1_000_000}}
 
@@ -56,7 +65,13 @@ def test_jobs_of_one_launch_form_a_request_with_its_pr():
                                "author": "octocat", "state": "merged"}]
     assert request["packages"] == "up-to rviz_common"
     assert sorted((j["job"], j["state"]) for j in request["jobs"]) == [
-        ("ci_linux", "waiting"), ("ci_linux-rhel", "running")]
+        ("ci_linux", "waiting"), ("ci_linux-rhel", "running"), ("ci_windows", "done")]
+    assert request["started_by"] == "launcher-user"
+
+
+def test_finished_platform_links_its_newest_build():
+    done = next(j for j in snapshot()["requests"][0]["jobs"] if j["state"] == "done")
+    assert (done["result"], done["url"]) == ("SUCCESS", "https://ci.ros2.org/job/ci_windows/9/")
 
 
 def test_waiting_job_finishes_after_the_running_one_plus_its_own_duration():
@@ -91,6 +106,8 @@ def test_render_queue_tab(tmp_path):
     text = render(store, str(tmp_path / "site")).read_text()
     assert 'id="queue"' in text and "github.com/ros2/rviz/pull/12" in text and "rviz#12" in text and "octocat" in text
     assert "PR already merged" in text
+    assert "started by <b>launcher-user</b>" in text
+    assert 'class="chip passed" href="https://ci.ros2.org/job/ci_windows/9/"' in text
     assert "<b>crash" not in text  # PR titles are escaped
     assert 'href="#ci_queue"' not in text  # not duplicated as a generic tab
     assert len(store.query("SELECT * FROM queue_snapshot")) == 1

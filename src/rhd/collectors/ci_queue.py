@@ -1,10 +1,10 @@
 """What is queued and running on ci.ros2.org right now: which PRs, on which platforms, and when
-each is likely to finish.
+each is likely to finish, plus the results of the platforms that have already finished.
 
 Builds started by the same ci_launcher run form one request. Its PRs come from the description of
 the .repos gist (written by ros-ci-for-pr), or else from a search for the branch under test, or else
-from the gist entries that differ from the distro's ros2.repos. Who launched the build is
-deliberately not collected: the page is organised by PR.
+from the gist entries that differ from the distro's ros2.repos. Who started it is the user recorded
+on the ci_launcher build (or on the build itself, if it was started directly).
 """
 
 import heapq
@@ -19,7 +19,7 @@ from ..github import rest
 from ..jenkins import Jenkins
 from ..models import Observation, QueueSnapshot
 
-ACTIONS = "actions[causes[upstreamProject,upstreamBuild],parameters[name,value]]"
+ACTIONS = "actions[causes[userId,upstreamProject,upstreamBuild],parameters[name,value]]"
 QUEUE_PATH = f"/queue/api/json?tree=items[id,why,inQueueSince,task[name],{ACTIONS}]"
 COMPUTER_PATH = ("/computer/api/json?tree=computer[displayName,offline,assignedLabels[name],"
                  f"executors[currentExecutable[url,timestamp,estimatedDuration,{ACTIONS}]]]")
@@ -28,6 +28,9 @@ PR_REF = re.compile(r"(?:github\.com/)?\b([\w.-]+/[\w.-]+?)(?:#|/pull/)(\d+)")
 GIST = re.compile(r"gist(?:\.githubusercontent|\.github)\.com/[^/]+/([0-9a-f]+)")
 PACKAGES = re.compile(r"--packages-(select|up-to|above-and-dependencies|above)\s+((?:(?!-)[\w-]+\s*)+)")
 SHARED_BRANCHES = {"", "master", "main", "rolling", "lyrical", "kilted", "jazzy", "humble"}
+# The jobs ci_launcher starts; searched for the finished builds of requests still in progress.
+PLATFORM_JOBS = ("ci_linux", "ci_linux-aarch64", "ci_linux-rhel", "ci_windows")
+RECENT_BUILDS = 60
 # A gist that differs from ros2.repos in more places than this is stale, not a statement of intent.
 MAX_CHANGED = 6
 # A build running past its estimate is assumed to need at least this much longer.
@@ -71,6 +74,10 @@ def launcher_of(actions) -> int | None:
             if str(c.get("upstreamProject", "")).endswith("ci_launcher"):
                 return c["upstreamBuild"]
     return None
+
+
+def user_of(actions) -> str | None:
+    return next((c["userId"] for a in actions or [] for c in a.get("causes") or [] if c.get("userId")), None)
 
 
 def estimate(pools: dict[str, list[float]], waiting: list[dict]) -> None:
@@ -172,6 +179,36 @@ class CiQueueCollector:
         return {"distro": distro, "packages": packages(params),
                 "prs": [self._pr(r, n) for r, n in dict.fromkeys(prs)], "branches": branches, "jobs": []}
 
+    def _started_by(self, launcher, actions):
+        if user := user_of(actions):
+            return user
+        if not launcher:
+            return ""
+
+        def lookup():
+            data = self.client.json(f"/job/ci_launcher/{launcher}/api/json?tree=actions[causes[userId]]") or {}
+            return user_of(data.get("actions")) or ""
+        return self._cached(("launcher", launcher), lookup, "")
+
+    def _add_finished(self, requests):
+        """Fill in the platforms of each request that are no longer queued or running."""
+        by_launcher = {r["launcher"]: r for r in requests if r["launcher"]}
+        if not by_launcher:
+            return
+        for name in PLATFORM_JOBS:
+            data = self.client.json(
+                f"/job/{name}/api/json?tree=builds[number,result,duration,"
+                f"actions[causes[upstreamProject,upstreamBuild]]]{{0,{RECENT_BUILDS}}}") or {}
+            # Newest first, so a rebuild wins over the run it replaced.
+            for build in data.get("builds", []):
+                request = by_launcher.get(launcher_of(build.get("actions")))
+                if not request or not build.get("result") or any(j["job"] == name for j in request["jobs"]):
+                    continue
+                request["jobs"].append({
+                    "job": name, "state": "done", "result": build["result"],
+                    "seconds": round(build.get("duration", 0) / 1000), "eta_s": 0,
+                    "url": f"{self.base_url}/job/{name}/{build['number']}/"})
+
     def _duration(self, job):
         def lookup():
             data = self.client.json(f"/job/{job}/api/json?tree=lastBuild[estimatedDuration]") or {}
@@ -205,7 +242,8 @@ class CiQueueCollector:
             launcher = launcher_of(actions)
             key = str(launcher) if launcher else job_name
             if key not in requests:
-                requests[key] = {"launcher": launcher, **self._request(params)}
+                requests[key] = {"launcher": launcher, "started_by": self._started_by(launcher, actions),
+                                 **self._request(params)}
             requests[key]["jobs"].append({"job": job_name, **job})
 
         for computer in computers.get("computer", []):
@@ -244,6 +282,7 @@ class CiQueueCollector:
         estimate(free, waiting)
         for job in waiting:
             job.pop("pool", None)
+        self._add_finished(requests.values())
 
         rows = sorted(pools.values(), key=lambda p: p["name"])
         data = {"pools": rows, "requests": list(requests.values())}

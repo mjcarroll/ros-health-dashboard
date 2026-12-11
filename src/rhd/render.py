@@ -75,6 +75,8 @@ table.ciqueue .sub a { color:var(--muted); }
 .tag { background:var(--warn-bg); color:var(--warn); border-radius:.3rem; padding:0 .35rem; white-space:nowrap; }
 .chip { display:inline-block; white-space:nowrap; border-radius:.3rem; padding:.1rem .4rem; text-decoration:none; font-weight:400; font-variant-numeric:tabular-nums; }
 a.chip { display:block; font-size:.85em; }
+.chip.passed { background:var(--ok-bg); color:var(--ok); } .chip.unstable { background:var(--warn-bg); color:var(--warn); }
+.chip.failed { background:var(--bad-bg); color:var(--bad); }
 .chip.running { background:var(--run-bg); color:var(--run); } .chip.waiting { background:var(--off-bg); color:var(--off); }
 div.tile .n small { font-size:.9rem; font-weight:400; color:var(--muted); } div.tile svg { margin-top:.35rem; width:100%; height:28px; }
 table.matrix { border-collapse:separate; border-spacing:2px; font-size:.85em; }
@@ -707,6 +709,11 @@ def _platform(job: str) -> str:
     return re.sub(r"^(test_)?ci_", "", job)
 
 
+# Jenkins result -> (CSS class, glyph, label) of a finished platform.
+RESULTS = {"SUCCESS": ("passed", "✓", "passed"), "UNSTABLE": ("unstable", "!", "unstable"),
+           "FAILURE": ("failed", "✗", "failed")}
+
+
 def _pool_tiles(pools: list[dict], series: dict[str, list]) -> str:
     out = []
     for p in sorted(pools, key=lambda p: list(POOL_LABELS).index(p["name"]) if p["name"] in POOL_LABELS else 99):
@@ -753,7 +760,7 @@ def _ci_queue(store: Store, since: int) -> str:
 
     seen: dict[tuple, int] = defaultdict(int)
     for q in requests:
-        for key in {identity(q, j) for j in q["jobs"] if q["prs"]}:
+        for key in {identity(q, j) for j in q["jobs"] if q["prs"] and j["state"] != "done"}:
             seen[key] += 1
 
     def finish(q):
@@ -766,7 +773,7 @@ def _ci_queue(store: Store, since: int) -> str:
         tags = []
         if q["prs"] and all(p["state"] in ("merged", "closed") for p in q["prs"]):
             tags.append("PR already " + " / ".join(sorted({p["state"] for p in q["prs"]})))
-        if q["prs"] and any(seen[identity(q, j)] > 1 for j in q["jobs"]):
+        if q["prs"] and any(seen[identity(q, j)] > 1 for j in q["jobs"] if j["state"] != "done"):
             tags.append("queued twice")
         if q["prs"]:
             first = q["prs"][0]
@@ -778,11 +785,13 @@ def _ci_queue(store: Store, since: int) -> str:
             authors = ", ".join(html.escape(a) for a in dict.fromkeys(p["author"] for p in q["prs"]) if a)
             head = (f'<a class="title" title="{title}" href="https://github.com/{html.escape(first["repo"])}'
                     f'/pull/{first["number"]}">{title or links}</a>')
-            meta = [links + more, authors]
+            meta = [links + more, f"by {authors}" if authors else ""]
         else:
             name = html.escape(", ".join(q["branches"]) or q["jobs"][0]["job"])
             head, meta = f'<span class="title" title="{name}">{name}</span>', []
         scope = html.escape(f'{q["distro"]} · {q["packages"]}')
+        if q.get("started_by"):
+            meta.append(f'started by <b>{html.escape(q["started_by"])}</b>')
         meta.append(scope)
         sub = " · ".join(m for m in meta if m) + "".join(f' <span class="tag">{t}</span>' for t in tags)
 
@@ -792,19 +801,27 @@ def _ci_queue(store: Store, since: int) -> str:
             if not jobs:
                 cells.append('<td class="p" data-sort="-"></td>')
                 continue
-            job = max(jobs, key=lambda j: j["eta_s"] or 0)
-            running = job["state"] == "running"
-            tip = f'{"running" if running else "waiting"} for {_span(job["seconds"])}'
+            # Show whatever is still in progress ahead of anything already finished.
+            job = max(jobs, key=lambda j: (j["state"] != "done", j["eta_s"] or 0))
+            if job["state"] == "done":
+                css, glyph, label = RESULTS.get(job["result"], ("waiting", "–", job["result"].lower()))
+                tip, text = f'{label} after {_span(job["seconds"])}', f"{glyph} {label}"
+            else:
+                running = job["state"] == "running"
+                css = job["state"]
+                tip = f'{"running" if running else "waiting"} for {_span(job["seconds"])}'
+                text = f'{"▶" if running else "◷"} {_span(job["eta_s"])}'
             cells.append(
                 f'<td class="p" data-sort="{job["eta_s"] if job["eta_s"] is not None else "-"}">'
-                f'<a class="chip {job["state"]}" href="{html.escape(job["url"])}" title="{tip}">'
-                f'{"▶" if running else "◷"} {_span(job["eta_s"])}</a></td>')
+                f'<a class="chip {css}" href="{html.escape(job["url"])}" title="{tip}">{html.escape(text)}</a></td>')
         trs.append(f'<tr><td class="pr">{head}<span class="sub">{sub}</span></td>{"".join(cells)}</tr>')
 
     heads = "".join(f"<td>{html.escape(PLATFORMS.get(c, c))}</td>" for c in columns)
     return out + (
         '<h3>Pull requests</h3><p class="legend muted"><span><b class="chip running">▶</b> running</span>'
         '<span><b class="chip waiting">◷</b> waiting for an agent</span>'
+        '<span><b class="chip passed">✓</b> passed</span><span><b class="chip unstable">!</b> test failures</span>'
+        '<span><b class="chip failed">✗</b> failed</span>'
         "<span>Times are a rough estimate of how long until that platform finishes.</span></p>"
         f'<div class="scroll"><table class="sortable ciqueue"><tr><td>Pull request</td>{heads}</tr>'
         f'{"".join(trs)}</table></div>')
