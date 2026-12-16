@@ -100,13 +100,14 @@ class JenkinsCollector:
     infra_patterns   extra regexes that mark a console as an infrastructure failure
     infra_builds     {"job#number": reason} for failures diagnosed by hand, e.g. on build.ros2.org,
                      whose consoles sit behind a bot challenge and cannot be classified automatically
+    name        collector name, needed when two entries share a server (default "jenkins:<label>")
     """
 
     def __init__(self, label, base_url, user_env, token_env, views=None, group="nightly",
                  match="nightly", days=30, history=40, tests=False, test_days=1,
                  max_test_fetches=20, classify_console=False, classify_days=1, max_classify=10,
-                 infra_patterns=(), infra_builds=None, client=None):
-        self.name = f"jenkins:{label}"
+                 infra_patterns=(), infra_builds=None, client=None, name=None):
+        self.name = name or f"jenkins:{label}"
         self.label = label
         self.views = views
         self.group = group

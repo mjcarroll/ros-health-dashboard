@@ -31,6 +31,20 @@ max_test_fetches = 20
 [collectors.infra_builds]
 "nightly_linux_release#4074" = "apt package download failed (mirror out of sync)"
 
+# The PR jobs that ci_launcher starts, for build times only (no matrix, no failure alerts).
+[[collectors]]
+type = "jenkins"
+name = "jenkins:ci.ros2.org:pr"
+label = "ci.ros2.org"
+base_url = "https://ci.ros2.org"
+user_env = "JENKINS_CI_USER"
+token_env = "JENKINS_CI_TOKEN"
+group = "pr"
+match = "^ci_(linux|linux-aarch64|linux-rhel|windows)$"
+# About 45 builds a day each: 100 (all Jenkins lists) covers a missed hourly run or two.
+days = 2
+history = 100
+
 # The Rci/Lci/Jci/Hci views are the per-distro ROS CI jobs.
 [[collectors]]
 type = "jenkins"
@@ -91,6 +105,10 @@ distro = "lyrical"
 [[collectors]]
 type = "release_status"
 distro = "rolling"
+
+# Pull requests of every repo in ros2.repos updated in the last 30 days, by person (every 6 hours).
+[[collectors]]
+type = "contributions"
 
 # Alert thresholds (all optional; these are the defaults). Alerts show as banners on the page.
 [alerts]

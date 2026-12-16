@@ -4,7 +4,7 @@ threshold in config.toml takes effect on the next run without re-collecting anyt
 import statistics
 from dataclasses import dataclass, fields
 
-from .layout import BUILD_SERVER, DISTROS, RETIRED, tab_for
+from .layout import BUILD_SERVER, DISTROS, RETIRED, TIMING_ONLY, tab_for
 
 SEVERITY = {"bad": 0, "warn": 1}
 
@@ -81,7 +81,10 @@ def _nightlies(store, now, t) -> list[Alert]:
     jobs: dict[tuple, list[dict]] = {}
     for r in store.query(
         "SELECT b.server, b.grp, b.job, b.number, b.ts, b.result, b.url, c.kind, c.reason FROM build b "
-        "LEFT JOIN build_class c USING (server, job, number) ORDER BY b.server, b.job, b.ts"):
+        "LEFT JOIN build_class c USING (server, job, number) "
+        # PR builds are collected for their times only; they are many, so they are not read at all.
+        f"WHERE b.server || ' ' || b.grp NOT IN ({', '.join('?' * len(TIMING_ONLY))}) "
+        "ORDER BY b.server, b.job, b.ts", [f"{s} {g}" for s, g in TIMING_ONLY]):
         jobs.setdefault((r["server"], r["grp"], r["job"]), []).append(r)
     out = []
     for (server, grp, job), builds in jobs.items():
@@ -136,7 +139,7 @@ def _collector_tab(name: str) -> str:
     kind, _, arg = name.partition(":")
     if kind == "repo_status":
         return arg
-    if kind == "jenkins" and arg == "ci.ros2.org":
+    if kind == "jenkins" and arg.partition(":")[0] == "ci.ros2.org":
         return "ci"
     if kind in ("jenkins", "build_queue"):  # build.ros2.org feeds every distro tab
         return DISTROS[0][0]

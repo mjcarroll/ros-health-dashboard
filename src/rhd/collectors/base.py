@@ -16,6 +16,7 @@ def _registry() -> dict[str, type]:
     # Imported lazily so a collector's dependencies load only when enabled.
     from .build_queue import BuildQueueCollector
     from .ci_queue import CiQueueCollector
+    from .contributions import ContributionsCollector
     from .github_repo import GithubRepoCollector
     from .jenkins import JenkinsCollector
     from .ros2_repos import ReleaseStatusCollector, Ros2ReposCollector
@@ -31,6 +32,7 @@ def _registry() -> dict[str, type]:
         "ci_queue": CiQueueCollector,
         "ros2_repos": Ros2ReposCollector,
         "release_status": ReleaseStatusCollector,
+        "contributions": ContributionsCollector,
     }
 
 

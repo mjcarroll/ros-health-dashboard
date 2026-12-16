@@ -12,6 +12,9 @@ DISTROS = [  # (distro, build.ros2.org view, label)
 # End-of-life distros and their views. Their stored history ages out; until then it is not shown.
 RETIRED = {"kilted": "Kci"}
 
+# Jenkins sections collected only for their build times (PR builds): no matrix, no failure alerts.
+TIMING_ONLY = {(CI_SERVER, "pr")}
+
 
 def tab_for(server: str, grp: str) -> str:
     """Tab slug for a Jenkins section."""

@@ -81,7 +81,8 @@ class TestFailures:
 
 @dataclass(frozen=True)
 class QueueSnapshot:
-    """The current state of a queue, as JSON; replaces the previous snapshot of the same source."""
+    """The current state of a source (a queue, recent contributions), as JSON; replaces the previous
+    snapshot of the same source."""
 
     source: str
     data: str

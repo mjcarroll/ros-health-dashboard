@@ -6,10 +6,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import re
+import statistics
 import urllib.parse
 
 from .alerts import Thresholds, evaluate
-from .layout import BUILD_SERVER, CI_SERVER, DISTROS, RETIRED
+from .layout import BUILD_SERVER, CI_SERVER, DISTROS, RETIRED, TIMING_ONLY
 from .store import Store
 
 WINDOW_DAYS = 30
@@ -149,6 +150,16 @@ a.tile .l { color:var(--muted); font-size:.85em; }
 a.tile svg { margin-top:.35rem; width:100%; height:28px; }
 a.tile.warn { background:var(--warn-bg); border-color:var(--warn); } a.tile.warn .n { color:var(--warn); }
 a.tile.bad { background:var(--bad-bg); border-color:var(--bad); } a.tile.bad .n { color:var(--bad); }
+table.times, table.people { width:100%; font-size:.93em; }
+table.times tr:first-child td, table.people tr:first-child td { font-size:.85em; color:var(--muted); }
+table.times td:not(:first-child), table.people td.v { text-align:right; white-space:nowrap; }
+table.times td.slower { color:var(--warn); font-weight:600; } table.times td.faster { color:var(--ok); }
+table.times a, table.people a { color:var(--fg); text-decoration:none; }
+table.times a:hover, table.people a:hover { text-decoration:underline; }
+table.people img { width:20px; height:20px; border-radius:50%; vertical-align:middle; margin-right:.4rem; }
+table.people td.repos { color:var(--muted); font-size:.85em; }
+details.person { margin:.3rem 0; } details.person summary img { width:18px; height:18px; border-radius:50%; vertical-align:middle; margin-right:.3rem; }
+details.person ul { margin:.3rem 0 .6rem; } details.person li { margin:.15rem 0; }
 table.facts { width:100%; max-width:34rem; } table.facts td:first-child { color:var(--muted); }
 table.facts a { color:var(--fg); }
 </style>
@@ -867,6 +878,156 @@ def _ci_queue(store: Store, since: int) -> str:
         f'{"".join(trs)}</table></div>')
 
 
+COMPLETED = ("SUCCESS", "UNSTABLE")  # failed and aborted builds stop early and would flatter the times
+TIMES_DAYS = 7
+SLOWER = 0.2  # last week's median this much above the window's is flagged
+
+
+def _section_label(server: str, grp: str) -> str:
+    if (server, grp) == (CI_SERVER, "pr"):
+        return f"PR jobs on {CI_SERVER}"
+    if (server, grp) == (CI_SERVER, "nightly"):
+        return f"Nightly jobs on {CI_SERVER}"
+    label = next((lab for _, view, lab in DISTROS if server == BUILD_SERVER and grp == view), None)
+    return f"{label} ({grp}) nightly jobs on {server}" if label else f"{grp} on {server}"
+
+
+def _build_times(sections: dict[tuple, dict], now: float) -> str:
+    """Duration statistics of the completed builds of every collected job, per section."""
+    order = [(CI_SERVER, "pr"), (CI_SERVER, "nightly")] + [(BUILD_SERVER, v) for _, v, _ in DISTROS]
+    keys = sorted((k for k in sections if not (k[0] == BUILD_SERVER and k[1] in RETIRED.values())),
+                  key=lambda k: (order.index(k) if k in order else len(order), k))
+    week = now - TIMES_DAYS * 86400
+    out = []
+    for key in keys:
+        trs = []
+        for job, by_day in sorted(sections[key].items()):
+            done = sorted((b for day in by_day.values() for b in day if b["result"] in COMPLETED),
+                          key=lambda b: b["ts"])
+            if not done:
+                continue
+            secs = [b["duration_s"] for b in done]
+            p90 = statistics.quantiles(secs, n=10)[8] if len(secs) > 1 else secs[0]
+            median = statistics.median(secs)
+            recent = [b["duration_s"] for b in done if b["ts"] >= week]
+            change, css = "-", ""
+            if recent and median:
+                delta = statistics.median(recent) / median - 1
+                change = f"{delta:+.0%}"
+                css = "slower" if delta >= SLOWER else "faster" if delta <= -SLOWER else ""
+            daily = [(int(datetime.combine(day, datetime.min.time(), timezone.utc).timestamp()),
+                      statistics.median(b["duration_s"] for b in builds if b["result"] in COMPLETED) / 60)
+                     for day, builds in sorted(by_day.items()) if any(b["result"] in COMPLETED for b in builds)]
+            url = html.escape(_job_url(done[-1]["url"]))
+            trs.append(
+                f'<tr><td><a href="{url}">{html.escape(job)}</a></td><td data-sort="{len(secs)}">{len(secs)}</td>'
+                f'<td data-sort="{median:.0f}">{_duration(int(median))}</td>'
+                f'<td data-sort="{statistics.mean(secs):.0f}">{_duration(int(statistics.mean(secs)))}</td>'
+                f'<td data-sort="{p90:.0f}">{_duration(int(p90))}</td>'
+                f'<td class="{css}" data-sort="{change}">{change}</td><td>{_spark(daily, 100)}</td></tr>')
+        if trs:
+            head = ("<tr><td>Job</td><td>Builds</td><td>Median</td><td>Mean</td><td>90th pct</td>"
+                    f"<td>Last {TIMES_DAYS}d vs median</td><td>Daily median</td></tr>")
+            out.append(f"<h3>{html.escape(_section_label(*key))}</h3>"
+                       f'<div class="scroll"><table class="sortable times">{head}{"".join(trs)}</table></div>')
+    if not out:
+        return ""
+    return (f'<p class="muted">How long builds take, over the last {WINDOW_DAYS} days. Only builds that '
+            "completed (passed, or finished with test failures) count, since failed and aborted builds stop early. "
+            f"Highlighted changes: the {TIMES_DAYS}-day median {SLOWER:.0%} or more away from the "
+            f"{WINDOW_DAYS}-day one.</p>" + "".join(out))
+
+
+PEOPLE_DAYS = (7, 30)
+
+
+def _avatar(login: str, size: int = 40) -> str:
+    return (f'<img src="https://github.com/{urllib.parse.quote(login)}.png?size={size}" alt="" loading="lazy">')
+
+
+def _people(store: Store, now: float) -> str:
+    found = store.query("SELECT ts, data FROM queue_snapshot WHERE source = 'contributions'")
+    if not found:
+        return ""
+    taken, prs = found[0]["ts"], json.loads(found[0]["data"])["prs"]
+    short, long_ = (now - d * 86400 for d in PEOPLE_DAYS)
+    people: dict[str, dict] = defaultdict(lambda: {"merged": [0, 0], "reviewed": [0, 0], "open": [],
+                                                    "repos": defaultdict(int)})
+    for pr in prs:
+        if pr["a"] and pr["s"] == "merged" and pr["m"] >= long_:
+            p = people[pr["a"]]
+            p["merged"][1] += 1
+            p["merged"][0] += pr["m"] >= short
+            p["repos"][pr["r"]] += 1
+        if pr["a"] and pr["s"] == "open":
+            people[pr["a"]]["open"].append(pr)
+            people[pr["a"]]["repos"][pr["r"]] += 1
+        for who, at in pr["v"].items():
+            if at >= long_:
+                p = people[who]
+                p["reviewed"][1] += 1
+                p["reviewed"][0] += at >= short
+                p["repos"][pr["r"]] += 1
+    people = {k: v for k, v in people.items() if v["merged"][1] or v["reviewed"][1] or v["open"]}
+    if not people:
+        return ""
+    score = lambda kv: (-(kv[1]["merged"][1] + kv[1]["reviewed"][1]), -len(kv[1]["open"]), kv[0].lower())
+    ranked = sorted(people.items(), key=score)
+
+    def name(login):
+        return f'<a href="https://github.com/{html.escape(login)}">{_avatar(login)}{html.escape(login)}</a>'
+
+    def repos(p, n=3):
+        top = sorted(p["repos"].items(), key=lambda kv: (-kv[1], kv[0]))
+        more = f" +{len(top) - n}" if len(top) > n else ""
+        return ", ".join(html.escape(r.split("/")[-1]) for r, _ in top[:n]) + more
+
+    trs = []
+    for rank, (login, p) in enumerate(ranked, 1):
+        nums = [p["merged"][1], p["merged"][0], p["reviewed"][1], p["reviewed"][0], len(p["open"])]
+        cells = "".join(f'<td class="v" data-sort="{n}">{n or ""}</td>' for n in nums)
+        trs.append(f'<tr><td class="v" data-sort="{rank}">{rank}</td><td>{name(login)}</td>{cells}'
+                   f'<td class="repos">{repos(p)}</td></tr>')
+    s7, s30 = PEOPLE_DAYS
+    head = (f"<tr><td>#</td><td>Person</td><td>Merged {s30}d</td><td>Merged {s7}d</td><td>Reviewed {s30}d</td>"
+            f"<td>Reviewed {s7}d</td><td>Open PRs</td><td>Most active in</td></tr>")
+    merged = sum(1 for pr in prs if pr["s"] == "merged" and pr["m"] >= long_)
+    reviewed = sum(1 for pr in prs if any(at >= long_ for at in pr["v"].values()))
+    tiles = [(len(people), f"people active in {s30} days"), (merged, f"PRs merged in {s30} days"),
+             (reviewed, f"PRs reviewed in {s30} days"), (sum(len(p["open"]) for p in people.values()), "open PRs")]
+    stamp = datetime.fromtimestamp(taken, timezone.utc)
+    note = (f'<p class="muted">Pull requests to the repositories in ros2.repos, as of {stamp:%Y-%m-%d %H:%M} UTC. '
+            f"Ranked by PRs merged plus PRs reviewed in the last {s30} days; click a heading to sort by it. "
+            "<b>Reviewed</b> counts PRs someone else authored that the person submitted a review on. "
+            "<b>Open PRs</b> are ones updated in the last 30 days. Bots are left out.</p>")
+    board = (note + '<div class="tiles">' + "".join(
+        f'<div class="tile"><span class="n">{n}</span><span class="l">{label}</span></div>' for n, label in tiles)
+        + f'</div><div class="scroll"><table class="sortable people">{head}{"".join(trs)}</table></div>')
+
+    busy = sorted(((login, p) for login, p in people.items() if p["open"]),
+                  key=lambda kv: (-len(kv[1]["open"]), kv[0].lower()))
+    def mine(open_prs):
+        return repos({"repos": {r: sum(pr["r"] == r for pr in open_prs) for r in {pr["r"] for pr in open_prs}}})
+
+    items = []
+    for login, p in busy:
+        lis = []
+        for pr in sorted(p["open"], key=lambda pr: -pr["c"]):
+            age = _dur((now - pr["c"]) / 86400)
+            draft = ' <span class="tag">draft</span>' if pr["d"] else ""
+            reviewers = (f' <span class="muted">reviewed by {html.escape(", ".join(sorted(pr["v"])))}</span>'
+                         if pr["v"] else "")
+            lis.append(f'<li><a href="https://github.com/{html.escape(pr["r"])}/pull/{pr["n"]}">'
+                       f'{html.escape(pr["r"].split("/")[-1])}#{pr["n"]}</a> {html.escape(pr["t"])}{draft} '
+                       f'<span class="muted">opened {age} ago</span>{reviewers}</li>')
+        items.append(f'<details class="person"><summary>{_avatar(login, 36)}<b>{html.escape(login)}</b> '
+                     f'<span class="muted">{len(p["open"])} open · {mine(p["open"])}</span></summary>'
+                     f'<ul>{"".join(lis)}</ul></details>')
+    working = ('<p class="muted">Open pull requests updated in the last 30 days, by author.</p>'
+               + "".join(items)) if items else ""
+    return _subtabs("people", [("", "Leaderboard", board), ("open", "Working on", working)])
+
+
 def _tab(slug: str, label: str, content: str, failing: int = 0) -> tuple[str, str]:
     badge = f'<span class="badge" title="jobs whose latest build failed">{failing} ✗</span>' if failing else ""
     link = f'<a role="tab" href="#{slug}">{html.escape(label)}{badge}</a>'
@@ -889,6 +1050,9 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None,
 
     tabs: list[tuple[str, str]] = []
 
+    times = _build_times(matrices, now)
+    for key in TIMING_ONLY:
+        matrices.pop(key, None)
     jobs = matrices.pop((CI_SERVER, "nightly"), None)
     nightlies, failing = "", 0
     if jobs:
@@ -897,7 +1061,8 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None,
     queued = _ci_queue(store, int(now) - WINDOW_DAYS * 86400)
     if queued and live_queue_url:
         queued = f'<div data-live="{html.escape(live_queue_url)}">{queued}</div>'
-    if content := _subtabs("ci", [("", "Nightlies", nightlies), ("queue", "Queue", queued)]):
+    if content := _subtabs("ci", [("", "Nightlies", nightlies), ("queue", "Queue", queued),
+                                  ("times", "Build times", times)]):
         tabs.append(_tab("ci", "CI", content, failing))
 
     for distro, view, label in DISTROS:
@@ -928,7 +1093,8 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None,
     for r in store.query(
         "SELECT ts, source, metric, labels, value FROM observation WHERE ts >= ? "
         "ORDER BY source, metric, labels, ts", [int(now) - WINDOW_DAYS * 86400]):
-        if r["source"] not in ("repo_status", "build_queue", "ros2_repos", "release_status", "ci_queue"):  # drawn above
+        if r["source"] not in ("repo_status", "build_queue", "ros2_repos", "release_status", "ci_queue",
+                               "contributions"):  # drawn above
             by_source[r["source"]].append(r)
 
     # rosdistro first, then every other GitHub repo ("owner/name") that is being tracked.
@@ -944,6 +1110,8 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None,
     if content := _subtabs("github", [("", "Pull requests", pulls),
                                       ("repos", "Repositories", _repos(store, int(now) - WINDOW_DAYS * 86400))]):
         tabs.append(_tab("github", "GitHub", content))
+    if content := _people(store, now):
+        tabs.append(_tab("people", "People", content))
     footlinks = ""
     for source, rows in sorted(by_source.items()):
         link, panel = _tab(source, source, f'<p class="muted">Last {WINDOW_DAYS} days.</p>' + _generic(rows))

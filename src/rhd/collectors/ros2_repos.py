@@ -73,6 +73,7 @@ class _Daily:
     source: str
     labels: dict = {}
     store = None
+    interval_s = MIN_INTERVAL_S
 
     def bind(self, store):
         self.store = store
@@ -81,7 +82,7 @@ class _Daily:
         if self.store is None or os.environ.get("RHD_FORCE") == "true":
             return False
         sql = "SELECT 1 FROM observation WHERE source = ? AND ts >= ?"
-        params = [self.source, int(time.time()) - MIN_INTERVAL_S]
+        params = [self.source, int(time.time()) - self.interval_s]
         for key, value in self.labels.items():
             sql += f" AND json_extract(labels, '$.{key}') = ?"
             params.append(value)
@@ -90,6 +91,9 @@ class _Daily:
     def collect(self) -> list[Observation]:
         if self._recent():
             return []
+        return self._each_repo()
+
+    def _each_repo(self) -> list:
         repos = parse_repos(self.page_fetch(REPOS_URL.format(self.ref)))
         if not repos:
             raise RuntimeError(f"no repositories found in ros2.repos at {self.ref}")
