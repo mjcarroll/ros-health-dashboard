@@ -109,6 +109,8 @@ distro = "rolling"
 # Pull requests of every repo in ros2.repos updated in the last 30 days, by person (every 6 hours).
 [[collectors]]
 type = "contributions"
+# Accounts whose reviews are automated, not a person's.
+exclude = ["ferponse"]
 
 # Alert thresholds (all optional; these are the defaults). Alerts show as banners on the page.
 [alerts]
