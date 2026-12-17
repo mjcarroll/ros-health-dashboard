@@ -1,3 +1,4 @@
+import dataclasses
 import re
 import time
 
@@ -177,3 +178,18 @@ def test_github_tab_puts_rosdistro_and_other_repos_side_by_side(tmp_path):
 def test_retired_distro_history_is_not_shown(tmp_path):
     text = page(tmp_path, [b("build.ros2.org", "Kci", "Kci__old", 1, 1), b("build.ros2.org", "Rci", "r", 1, 1)])
     assert "Kci__old" not in text and "Kilted" not in text
+
+
+def test_matrix_footer_sums_tests_per_day(tmp_path):
+    def t(job, number, days_ago, fail, total):
+        return dataclasses.replace(b("ci.ros2.org", "nightly", job, number, days_ago), fail=fail, total=total)
+    text = page(tmp_path, [t("a", 1, 1, 2, 9000), t("b", 1, 1, 0, 3500),
+                           t("b", 0, 1.01, 50, 3400),  # earlier same-day build: not counted
+                           b("ci.ros2.org", "nightly", "c", 1, 1)])  # no test report
+    row = re.search(r'<tr class="totals">.*?</tr>', text).group(0)
+    assert ">12k<" in row and "2✗" in row
+    assert "12,500 tests in 2 build(s) · 2 failed · 1 build(s) without a test report" in row
+
+
+def test_matrix_has_no_footer_without_test_counts(tmp_path):
+    assert 'class="totals"' not in page(tmp_path, [b("ci.ros2.org", "nightly", "a", 1, 1)])

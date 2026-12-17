@@ -94,6 +94,8 @@ table.matrix { border-collapse:separate; border-spacing:2px; font-size:.85em; }
 .matrix th.job a { color:var(--fg); text-decoration:none; }
 .matrix th.job a:hover { text-decoration:underline; }
 .matrix td { padding:0; border:0; }
+.matrix tr.totals td { color:var(--muted); font-size:.85em; text-align:center; padding:.2rem .2rem 0; white-space:nowrap; }
+.matrix tr.totals td .f { color:var(--warn); }
 a.c { display:block; min-width:2rem; text-align:center; padding:.2rem 0; border-radius:4px; text-decoration:none; font-weight:600; }
 a.c sup { font-weight:400; font-size:.7em; }
 .SUCCESS { background:var(--ok-bg); color:var(--ok); } .UNSTABLE { background:var(--warn-bg); color:var(--warn); }
@@ -359,6 +361,30 @@ def _columns(jobs: dict[str, dict], now: float) -> tuple[list, bool]:
     return sorted(ran, reverse=True)[:MATRIX_DAYS], True
 
 
+def _count(n: int) -> str:
+    return f"{n / 1000:.0f}k" if n >= 10000 else f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+
+
+def _totals(jobs: dict[str, dict], days: list) -> str:
+    """Footer row: tests run per day, summed over the build each cell shows."""
+    cells = []
+    for d in days:
+        shown = [max(by_day[d], key=lambda x: x["ts"]) for by_day in jobs.values() if d in by_day]
+        counted = [b for b in shown if b["total"] is not None]
+        if not counted:
+            cells.append("<td></td>")
+            continue
+        total, fail = sum(b["total"] for b in counted), sum(b["fail"] or 0 for b in counted)
+        title = f"{total:,} tests in {len(counted)} build(s) · {fail:,} failed"
+        if len(counted) < len(shown):
+            title += f" · {len(shown) - len(counted)} build(s) without a test report"
+        failed = f'<br><span class="f">{_count(fail)}✗</span>' if fail else ""
+        cells.append(f'<td title="{html.escape(title)}">{_count(total)}{failed}</td>')
+    if all(c == "<td></td>" for c in cells):
+        return ""
+    return f'<tr class="totals"><th class="job">tests</th>{"".join(cells)}</tr>'
+
+
 def _matrix(jobs: dict[str, dict], now: float) -> tuple[str, int]:
     """-> (html, number of jobs whose most recent build failed)."""
     days, collapsed = _columns(jobs, now)
@@ -379,7 +405,7 @@ def _matrix(jobs: dict[str, dict], now: float) -> tuple[str, int]:
         note += (f'<p class="muted">{infra_count} failed build(s) in this view were infrastructure failures '
                  "(shown as ↯) and are excluded from failure streaks and the tab badge.</p>")
     table = (f'{note}<div class="scroll"><table class="matrix"><tr><th></th>{head}</tr>'
-             f'{"".join(body)}</table></div>')
+             f'{"".join(body)}{_totals(jobs, days)}</table></div>')
     return table, failing
 
 
