@@ -147,7 +147,7 @@ def test_protocol(tmp_path):
     assert init["result"]["protocolVersion"] == "2025-03-26"
     assert mcp.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}, make) is None
     tools = mcp.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, make)["result"]["tools"]
-    assert len(tools) == 8 and all(t["annotations"]["readOnlyHint"] for t in tools)
+    assert len(tools) == 11 and all(t["annotations"]["readOnlyHint"] for t in tools)
     assert mcp.handle({"jsonrpc": "2.0", "id": 3, "method": "bogus"}, make)["error"]["code"] == -32601
     assert mcp.handle_body(b"{", make)[0] == 400
     assert mcp.handle_body(b'{"jsonrpc":"2.0","method":"notifications/initialized"}', make) == (202, None)
@@ -190,3 +190,94 @@ def test_http_endpoint_off_without_token(tmp_path):
         assert post(server.server_address[1], {"jsonrpc": "2.0", "id": 1, "method": "ping"}, "x")[0] == 404
     finally:
         server.shutdown()
+
+
+class FakeGitHub:
+    def __init__(self, comments, committed="2027-01-15T08:00:00Z"):
+        self.pages = {
+            "/repos/ros2/rclcpp/pulls/3504": {"head": {"sha": "abc123"}, "title": "Fix spin", "state": "open"},
+            "/repos/ros2/rclcpp/commits/abc123": {"commit": {"committer": {"date": committed}}},
+            "/repos/ros2/rclcpp/issues/3504/comments?per_page=100&page=1": comments,
+        }
+
+    def __call__(self, path):
+        return self.pages[path]
+
+
+class FakeBuilds:
+    def __init__(self, builds):
+        self.builds = builds  # {(job, number): (start unix s, result or "RUNNING")}
+
+    def json(self, path):
+        m = __import__("re").match(r"/job/([^/]+)/(\d+)/", path)
+        start, result = self.builds[(m.group(1), int(m.group(2)))]
+        return {"timestamp": start * 1000, "building": result == "RUNNING",
+                "result": None if result == "RUNNING" else result, "duration": 1}
+
+
+def badges(*builds):
+    return "\n".join(f"[![Build Status](http://ci.ros2.org/buildStatus/icon?job={j}&build={n})]"
+                     f"(http://ci.ros2.org/job/{j}/{n}/)" for j, n in builds)
+
+
+HEAD_TS = 1_800_000_000  # 2027-01-15T08:00:00Z
+
+
+def pr_status(comments, builds):
+    ctx = mcp.Context(None, now=NOW, jenkins_client=FakeBuilds(builds), github_rest=FakeGitHub(comments))
+    out = mcp.call_tool(ctx, "pr_ci_status", {"pr": "https://github.com/ros2/rclcpp/pull/3504"})
+    assert not out.get("isError"), out
+    return json.loads(out["content"][0]["text"])
+
+
+def test_pr_ci_status_green_on_head():
+    plats = ["ci_linux", "ci_linux-aarch64", "ci_linux-rhel", "ci_windows"]
+    old = [{"body": badges(*[(p, 10) for p in plats]), "user": {"login": "mjcarroll"}}]
+    new = [{"body": "Pulls: ros2/rclcpp#3504\n" + badges(*[(p, 20) for p in plats]), "user": {"login": "mjcarroll"}}]
+    builds = {**{(p, 10): (HEAD_TS - 3600, "FAILURE") for p in plats},
+              **{(p, 20): (HEAD_TS + 600, "SUCCESS") for p in plats}}
+    out = pr_status(old + new, builds)
+    assert out["verdict"] == "green"
+    assert out["platforms_not_run_on_head"] == []
+    assert {b["number"] for b in out["on_head"]} == {20}
+
+
+def test_pr_ci_status_stale_and_not_run():
+    out = pr_status([{"body": badges(("ci_linux", 5)), "user": {}}], {("ci_linux", 5): (HEAD_TS - 60, "SUCCESS")})
+    assert out["verdict"].startswith("stale")
+    assert pr_status([{"body": "lgtm", "user": {}}], {})["verdict"].startswith("not run")
+
+
+def test_pr_ci_status_running_unstable_and_missing_platform():
+    out = pr_status([{"body": badges(("ci_linux", 7), ("ci_windows", 8)), "user": {}}],
+                    {("ci_linux", 7): (HEAD_TS + 1, "UNSTABLE"), ("ci_windows", 8): (HEAD_TS + 1, "RUNNING")})
+    assert out["verdict"] == "running"
+    assert out["platforms_not_run_on_head"] == ["ci_linux-aarch64", "ci_linux-rhel"]
+    out = pr_status([{"body": badges(("ci_linux", 7)), "user": {}}], {("ci_linux", 7): (HEAD_TS + 1, "UNSTABLE")})
+    assert out["verdict"].startswith("unstable")
+
+
+def test_pr_ci_status_rejects_bad_ref():
+    out = mcp.call_tool(mcp.Context(None, now=NOW), "pr_ci_status", {"pr": "rclcpp 3504"})
+    assert out["isError"]
+
+
+def test_buildfarm_queue_and_snapshot(tmp_path):
+    store = seeded(tmp_path)
+    store.write(NOW - 60, [Observation("build_queue", "queue_total", 12, {"distro": "rolling"}),
+                           Observation("build_queue", "queue_oldest_s", 900, {"distro": "rolling"})])
+    assert call(store, "buildfarm_queue")["distros"]["rolling"] == {"queue_total": 12, "queue_oldest_s": 900}
+    snap = call(store, "snapshot")
+    assert [j["job"] for j in snap["nightlies_not_green"]] == ["nightly_linux_debug", "nightly_win_rep"]
+    assert snap["failing_tests"][0]["test"] == "rclcpp.TestSpin.spin_some"
+    assert snap["packages_not_built"] == {"jazzy": 1, "rolling": 2}
+    assert snap["needs_release"]["jazzy"] == [{"repo": "ros2/rclcpp", "commits": 5, "days": None}]
+    assert snap["rosdistro"]["open_prs"] == 41
+    assert snap["buildfarm_queue"]["rolling"]["queue_total"] == 12
+
+
+def test_pr_ci_status_issue_not_pr():
+    def gh(path):
+        raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+    out = mcp.call_tool(mcp.Context(None, now=NOW, github_rest=gh), "pr_ci_status", {"pr": "ros2/ros2cli#1352"})
+    assert out["isError"] and "not a pull request" in out["content"][0]["text"]
