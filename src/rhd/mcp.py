@@ -9,11 +9,15 @@ import json
 import re
 import time
 import traceback
+import urllib.error
 from collections import defaultdict
 
-from . import jenkins
+from datetime import datetime
+
+from . import github, jenkins
 from .alerts import Thresholds, evaluate
 from .collectors.jenkins import INFRA_PATTERNS, breadcrumb
+from .layout import DISTROS
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "ros-health", "version": "0.1.0"}
@@ -27,6 +31,11 @@ RESULT_LETTER = {"SUCCESS": "S", "UNSTABLE": "U", "FAILURE": "F", "ABORTED": "A"
                  "RUNNING": "R"}
 CI_ROS2 = "https://ci.ros2.org"
 BUILD_URL = re.compile(r"^https://ci\.ros2\.org/job/([^/]+)/(\d+)(?:/.*)?$")
+PR_ARG = re.compile(r"^(?:https?://github\.com/)?([\w.-]+)/([\w.-]+?)(?:#|/pull/)(\d+)/?$")
+# ci_launcher posts badges linking each platform build: .../job/ci_linux/27432/ and
+# .../buildStatus/icon?job=ci_linux&build=27432.
+BADGE = re.compile(r"ci\.ros2\.org/(?:job/(ci_[\w-]+)/(\d+)|buildStatus/icon\?job=(ci_[\w-]+)&(?:amp;)?build=(\d+))")
+STANDARD_PLATFORMS = ("ci_linux", "ci_linux-aarch64", "ci_linux-rhel", "ci_windows")
 MAX_LOG_KB = 512
 MAX_LOG_LINES = 400
 
@@ -220,6 +229,160 @@ def build_log(ctx, args):
             "showing": note, "truncated": len(body) == MAX_LOG_LINES, "log": "\n".join(body)}
 
 
+def _ts(iso):
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+
+
+def pr_ci_status(ctx, args):
+    m = PR_ARG.match((args.get("pr") or "").strip())
+    if not m:
+        raise ValueError("pr must look like ros2/rclcpp#3504 or a github.com pull request URL")
+    owner, repo, number = m.group(1), m.group(2), int(m.group(3))
+    try:
+        pr = ctx.github(f"/repos/{owner}/{repo}/pulls/{number}")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise ValueError(f"{owner}/{repo}#{number} is not a pull request (or the repo is private)")
+        raise
+    head = pr["head"]["sha"]
+    head_ts = _ts(ctx.github(f"/repos/{owner}/{repo}/commits/{head}")["commit"]["committer"]["date"])
+    comments = []
+    for page in range(1, 6):
+        batch = ctx.github(f"/repos/{owner}/{repo}/issues/{number}/comments?per_page=100&page={page}")
+        comments += batch
+        if len(batch) < 100:
+            break
+    found: dict = {}
+    for c in comments:
+        for g in BADGE.finditer(c.get("body") or ""):
+            job, num = (g.group(1), g.group(2)) if g.group(1) else (g.group(3), g.group(4))
+            if job != "ci_launcher":
+                found.setdefault((job, int(num)), (c.get("user") or {}).get("login"))
+    # The three newest builds per job are enough to tell current from stale.
+    newest = defaultdict(list)
+    for job, num in sorted(found, key=lambda k: -k[1]):
+        if len(newest[job]) < 3:
+            newest[job].append(num)
+    builds = []
+    for job, nums in sorted(newest.items()):
+        for num in nums:
+            data = ctx.jenkins().json(f"/job/{job}/{num}/api/json?tree=result,building,timestamp,duration")
+            if data is None:
+                builds.append({"job": job, "number": num, "result": "MISSING"})
+                continue
+            started = data["timestamp"] / 1000
+            builds.append({"job": job, "number": num, "url": f"{CI_ROS2}/job/{job}/{num}/",
+                           "result": "RUNNING" if data.get("building") else data.get("result"),
+                           "started": _iso(started), "on_head": started >= head_ts,
+                           "posted_by": found[(job, num)]})
+    on_head = {}
+    for b in builds:  # newest first per job
+        if b.get("on_head") and b["job"] not in on_head:
+            on_head[b["job"]] = b
+    results = {b["result"] for b in on_head.values()}
+    if not builds:
+        verdict = "not run: no ci.ros2.org badges in the PR comments"
+    elif not on_head:
+        verdict = "stale: CI ran only on commits older than the head"
+    elif "RUNNING" in results:
+        verdict = "running"
+    elif results & {"FAILURE", "MISSING"}:
+        verdict = "failing"
+    elif "ABORTED" in results:
+        verdict = "aborted"
+    elif "UNSTABLE" in results:
+        verdict = "unstable: test failures; check whether they are known nightly failures"
+    else:
+        verdict = "green"
+    missing = [j for j in STANDARD_PLATFORMS if j not in on_head]
+    return {"pr": f"{owner}/{repo}#{number}", "title": pr.get("title"), "state": pr.get("state"),
+            "head": head, "head_committed": _iso(head_ts), "verdict": verdict,
+            "platforms_not_run_on_head": missing if on_head else None,
+            "basis": "a build counts for the head when it started after the head commit's committer date",
+            "on_head": list(on_head.values()), "builds": builds}
+
+
+def buildfarm_queue(ctx, args):
+    latest = _latest_observations(ctx.store, "build_queue", int(ctx.now) - 86400)
+    if not latest:
+        return {"error": "no build.ros2.org queue observations in the last day"}
+    distros: dict = {}
+    for (metric, labels), r in latest.items():
+        distros.setdefault(json.loads(labels).get("distro"), {})[metric] = int(r["value"])
+    return {"as_of": _iso(max(r["ts"] for r in latest.values())), "server": "build.ros2.org",
+            "distros": distros}
+
+
+def snapshot(ctx, args):
+    """Everything a triage pass reads first, in one call and trimmed."""
+    out: dict = {"as_of": _iso(ctx.now), "dashboard": "https://mjcarroll.io/ros-health-dashboard/"}
+
+    def part(key, function):
+        try:
+            out[key] = function()
+        except Exception as e:  # one broken section must not hide the rest
+            out[key] = {"error": f"{type(e).__name__}: {e}"}
+
+    part("alerts", lambda: health_summary(ctx, {})["alerts"])
+    part("nightlies_not_green", lambda: [
+        {"job": j["job"], "server": j["server"], "history": j["history"], "result": j["last"]["result"],
+         "failed_tests": j["last"]["failed_tests"], "reason": j["last"]["failure_reason"],
+         "url": j["last"]["url"]}
+        for j in nightly_status(ctx, {"failing_only": True})["jobs"]])
+    part("failing_tests", lambda: [
+        {"test": t["test"], "jobs": sorted(t["jobs"]), "max_age": t["max_age"]}
+        for t in failing_tests(ctx, {"limit": 15})["tests"]])
+    part("packages_not_built", lambda: {
+        r["distro"]: r["n"] for r in ctx.store.query(
+            "SELECT distro, COUNT(DISTINCT pkg) AS n FROM pkg_failure WHERE resolved IS NULL GROUP BY distro")})
+    part("needs_release", lambda: {
+        d: [{"repo": r["repo"], "commits": r.get("commits_since_release"),
+             "days": r.get("days_since_release")}
+            for r in release_status(ctx, {"distro": d, "min_commits": 1})["repos"][:8]]
+        for d, _, _ in DISTROS})
+    part("rosdistro", lambda: rosdistro_queue(ctx, {}).get("metrics"))
+    part("ci_queue", lambda: ci_queue(ctx, {}).get("snapshot"))
+    part("buildfarm_queue", lambda: buildfarm_queue(ctx, {}).get("distros"))
+    return out
+
+
+def mcp_usage(ctx, args):
+    days = _int(args, "days", 7, 1, 120)
+    since = int(ctx.now) - days * 86400
+    rows = ctx.store.query("SELECT ts, tool, args, ok, error, duration_ms, result_bytes, client "
+                           "FROM mcp_call WHERE ts >= ? ORDER BY ts DESC", [since])
+    by_tool = defaultdict(list)
+    for r in rows:
+        by_tool[r["tool"]].append(r)
+
+    def pct(values, q):
+        values = sorted(values)
+        return values[min(len(values) - 1, int(q * len(values)))] if values else None
+
+    tools = []
+    for name in sorted(by_tool, key=lambda n: -len(by_tool[n])):
+        calls = by_tool[name]
+        arg_counts = defaultdict(int)
+        for c in calls:
+            arg_counts[c["args"]] += 1
+        tools.append({
+            "tool": name, "calls": len(calls), "errors": sum(1 for c in calls if not c["ok"]),
+            "p50_ms": pct([c["duration_ms"] for c in calls], 0.5),
+            "p95_ms": pct([c["duration_ms"] for c in calls], 0.95),
+            "p50_bytes": pct([c["result_bytes"] for c in calls], 0.5),
+            "top_args": [{"args": json.loads(a), "calls": n}
+                         for a, n in sorted(arg_counts.items(), key=lambda kv: -kv[1])[:5]],
+            "recent_errors": [{"at": _iso(c["ts"]), "args": json.loads(c["args"]), "error": c["error"]}
+                              for c in calls if not c["ok"]][:5],
+        })
+    clients = defaultdict(int)
+    for r in rows:
+        clients[r["client"] or "unknown"] += 1
+    unused = sorted(set(TOOLS) - set(by_tool))
+    return {"days": days, "calls": len(rows), "tools": tools, "unused_tools": unused,
+            "clients": dict(sorted(clients.items(), key=lambda kv: -kv[1]))}
+
+
 def _schema(props=None, required=()):
     return {"type": "object", "properties": props or {}, "required": list(required),
             "additionalProperties": False}
@@ -227,6 +390,9 @@ def _schema(props=None, required=()):
 
 DAYS = {"type": "integer", "description": "How many days back to look"}
 TOOLS = {
+    "snapshot": (snapshot, "One-call triage snapshot: alerts, nightlies that are not green, top failing "
+                 "tests, packages not built per distro, repos needing a release, rosdistro, CI and "
+                 "buildfarm queues. Use this first; drill down with the other tools.", _schema()),
     "health_summary": (health_summary, "Current alerts across ci.ros2.org, build.ros2.org, packages, "
                        "rosdistro and the collectors themselves. The place to start.", _schema()),
     "nightly_status": (nightly_status, "Nightly build results per job (ci.ros2.org nightlies and the "
@@ -254,6 +420,16 @@ TOOLS = {
                        "a distro branch.", _schema({
                            "distro": {"type": "string"},
                            "min_commits": {"type": "integer", "description": "Default 1"}}, ["distro"])),
+    "pr_ci_status": (pr_ci_status, "Whether ci.ros2.org CI ran on a pull request's current head and how it "
+                     "went, from the ci_launcher badges in its comments checked against Jenkins. The "
+                     "merge gate for ros2 repos: a green GitHub rollup does not mean ci.ros2.org ran.",
+                     _schema({"pr": {"type": "string", "description": "ros2/rclcpp#3504 or a PR URL"}},
+                             ["pr"])),
+    "buildfarm_queue": (buildfarm_queue, "build.ros2.org queue per distro: queued, buildable, blocked, "
+                        "oldest wait in seconds.", _schema()),
+    "mcp_usage": (mcp_usage, "How this server's tools have been used: calls, errors, latency, result "
+                  "size and the most common arguments per tool, plus tools nobody calls. For "
+                  "improving the tools.", _schema({"days": DAYS})),
     "build_log": (build_log, "Read the end of a ci.ros2.org build console, or grep it, and say whether it "
                   "matches a known infrastructure failure and which packages failed.", _schema({
                       "url": {"type": "string", "description": "A ci.ros2.org build URL"},
@@ -264,10 +440,11 @@ TOOLS = {
 
 
 class Context:
-    def __init__(self, store, thresholds=None, now=None, jenkins_client=None):
+    def __init__(self, store, thresholds=None, now=None, jenkins_client=None, github_rest=None):
         self.store, self.thresholds = store, thresholds or Thresholds()
         self.now = now if now is not None else time.time()
         self._jenkins = jenkins_client
+        self.github = github_rest or github.rest
 
     def jenkins(self):
         if self._jenkins is None:
@@ -292,8 +469,24 @@ def call_tool(ctx, name, args):
     return {"content": [{"type": "text", "text": json.dumps(result, separators=(",", ":"))}]}
 
 
-def handle(message, make_context):
-    """One JSON-RPC message in, one response out (None for notifications)."""
+def _record_call(record, name, args, result, started, client):
+    if record is None:
+        return
+    text = result["content"][0]["text"] if result.get("content") else ""
+    try:
+        record({"ts": int(time.time()), "tool": str(name),
+                "args": json.dumps(args or {}, sort_keys=True, separators=(",", ":"))[:2000],
+                "ok": 0 if result.get("isError") else 1,
+                "error": text[:300] if result.get("isError") else None,
+                "duration_ms": int((time.monotonic() - started) * 1000),
+                "result_bytes": len(text.encode()), "client": (client or "")[:200] or None})
+    except Exception:  # metrics must never break a call
+        traceback.print_exc()
+
+
+def handle(message, make_context, record=None, client=None):
+    """One JSON-RPC message in, one response out (None for notifications). record, if given, is
+    called with one dict per tool call (see schema/0007_mcp_call.sql)."""
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or "method" not in message:
         return _error(message.get("id") if isinstance(message, dict) else None, -32600, "invalid request")
     id_, method, params = message.get("id"), message["method"], message.get("params") or {}
@@ -310,22 +503,24 @@ def handle(message, make_context):
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": id_, "result": {"tools": [
             {"name": n, "description": d, "inputSchema": s,
-             "annotations": {"readOnlyHint": True, "openWorldHint": n == "build_log"}}
+             "annotations": {"readOnlyHint": True, "openWorldHint": n in ("build_log", "pr_ci_status")}}
             for n, (_, d, s) in TOOLS.items()]}}
     if method == "tools/call":
-        return {"jsonrpc": "2.0", "id": id_,
-                "result": call_tool(make_context(), params.get("name"), params.get("arguments"))}
+        started = time.monotonic()
+        result = call_tool(make_context(), params.get("name"), params.get("arguments"))
+        _record_call(record, params.get("name"), params.get("arguments"), result, started, client)
+        return {"jsonrpc": "2.0", "id": id_, "result": result}
     return _error(id_, -32601, f"method not found: {method}")
 
 
-def handle_body(body: bytes, make_context):
+def handle_body(body: bytes, make_context, record=None, client=None):
     """(status, response body or None) for a POSTed JSON-RPC message or batch."""
     try:
         payload = json.loads(body)
     except ValueError:
         return 400, json.dumps(_error(None, -32700, "parse error"))
     if isinstance(payload, list):
-        out = [r for r in (handle(m, make_context) for m in payload) if r is not None]
+        out = [r for r in (handle(m, make_context, record, client) for m in payload) if r is not None]
         return (200, json.dumps(out)) if out else (202, None)
-    response = handle(payload, make_context)
+    response = handle(payload, make_context, record, client)
     return (200, json.dumps(response)) if response is not None else (202, None)
