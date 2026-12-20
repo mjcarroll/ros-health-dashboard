@@ -13,6 +13,7 @@ GitHub Actions still renders and publishes the page from the shared store.
 
 import hmac
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -74,7 +75,43 @@ class LiveQueue:
             self.local.execute([("DELETE FROM observation WHERE ts = ?", [int(now)])])
 
 
-def handler(live, mcp_context=None, mcp_token=None):
+INSERT_MCP_CALL = ("INSERT INTO mcp_call (ts, tool, args, ok, error, duration_ms, result_bytes, client) "
+                   "VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+MCP_CALL_FIELDS = ("ts", "tool", "args", "ok", "error", "duration_ms", "result_bytes", "client")
+
+
+class CallLog:
+    """Writes MCP tool-call records to the store from one background thread, so a slow store
+    write never delays a response. If the store is down the records are dropped, not retried."""
+
+    def __init__(self, open_store_fn, max_pending=1000):
+        self.open_store, self.pending = open_store_fn, queue.Queue(max_pending)
+
+    def record(self, call: dict) -> None:
+        try:
+            self.pending.put_nowait(call)
+        except queue.Full:
+            pass
+
+    def run(self) -> None:
+        store = None
+        while True:
+            calls = [self.pending.get()]
+            while not self.pending.empty() and len(calls) < 50:
+                calls.append(self.pending.get_nowait())
+            try:
+                store = store or self.open_store()
+                store.execute([(INSERT_MCP_CALL, [c.get(f) for f in MCP_CALL_FIELDS]) for c in calls])
+            except Exception as e:
+                store = None
+                print(f"mcp call log: dropped {len(calls)}: {e}", file=sys.stderr, flush=True)
+
+    def start(self) -> "CallLog":
+        threading.Thread(target=self.run, daemon=True, name="mcp-call-log").start()
+        return self
+
+
+def handler(live, mcp_context=None, mcp_token=None, call_log=None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             path = self.path.split("?")[0]
@@ -99,7 +136,9 @@ def handler(live, mcp_context=None, mcp_token=None):
             length = int(self.headers.get("Content-Length") or 0)
             if length > 1 << 20:
                 return self.reply(413, "too large", "text/plain")
-            status, body = mcp.handle_body(self.rfile.read(length), mcp_context)
+            status, body = mcp.handle_body(self.rfile.read(length), mcp_context,
+                                           call_log.record if call_log else None,
+                                           self.headers.get("User-Agent"))
             self.reply(status, body or "", "application/json", cors=False)
 
         def reply(self, status, body, content_type="text/html; charset=utf-8", headers=None, cors=True):
@@ -155,8 +194,9 @@ def serve(config: dict, config_path: str, db: str, port: int) -> None:
         threading.Thread(target=every, args=(OTHERS_EVERY_S, collect_others, "collect"), daemon=True).start()
     mcp_token = os.environ.get("MCP_TOKEN")
     print(f"serving on :{port}{' with /mcp' if mcp_token else ''}", flush=True)
+    call_log = CallLog(lambda: open_store(db)).start() if mcp_token else None
     ThreadingHTTPServer(("0.0.0.0", port),
-                        handler(live, mcp_context_factory(db, config), mcp_token)).serve_forever()
+                        handler(live, mcp_context_factory(db, config), mcp_token, call_log)).serve_forever()
 
 
 def mcp_context_factory(db: str, config: dict):

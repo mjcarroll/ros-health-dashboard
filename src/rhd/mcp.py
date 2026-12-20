@@ -346,6 +346,43 @@ def snapshot(ctx, args):
     return out
 
 
+def mcp_usage(ctx, args):
+    days = _int(args, "days", 7, 1, 120)
+    since = int(ctx.now) - days * 86400
+    rows = ctx.store.query("SELECT ts, tool, args, ok, error, duration_ms, result_bytes, client "
+                           "FROM mcp_call WHERE ts >= ? ORDER BY ts DESC", [since])
+    by_tool = defaultdict(list)
+    for r in rows:
+        by_tool[r["tool"]].append(r)
+
+    def pct(values, q):
+        values = sorted(values)
+        return values[min(len(values) - 1, int(q * len(values)))] if values else None
+
+    tools = []
+    for name in sorted(by_tool, key=lambda n: -len(by_tool[n])):
+        calls = by_tool[name]
+        arg_counts = defaultdict(int)
+        for c in calls:
+            arg_counts[c["args"]] += 1
+        tools.append({
+            "tool": name, "calls": len(calls), "errors": sum(1 for c in calls if not c["ok"]),
+            "p50_ms": pct([c["duration_ms"] for c in calls], 0.5),
+            "p95_ms": pct([c["duration_ms"] for c in calls], 0.95),
+            "p50_bytes": pct([c["result_bytes"] for c in calls], 0.5),
+            "top_args": [{"args": json.loads(a), "calls": n}
+                         for a, n in sorted(arg_counts.items(), key=lambda kv: -kv[1])[:5]],
+            "recent_errors": [{"at": _iso(c["ts"]), "args": json.loads(c["args"]), "error": c["error"]}
+                              for c in calls if not c["ok"]][:5],
+        })
+    clients = defaultdict(int)
+    for r in rows:
+        clients[r["client"] or "unknown"] += 1
+    unused = sorted(set(TOOLS) - set(by_tool))
+    return {"days": days, "calls": len(rows), "tools": tools, "unused_tools": unused,
+            "clients": dict(sorted(clients.items(), key=lambda kv: -kv[1]))}
+
+
 def _schema(props=None, required=()):
     return {"type": "object", "properties": props or {}, "required": list(required),
             "additionalProperties": False}
@@ -390,6 +427,9 @@ TOOLS = {
                              ["pr"])),
     "buildfarm_queue": (buildfarm_queue, "build.ros2.org queue per distro: queued, buildable, blocked, "
                         "oldest wait in seconds.", _schema()),
+    "mcp_usage": (mcp_usage, "How this server's tools have been used: calls, errors, latency, result "
+                  "size and the most common arguments per tool, plus tools nobody calls. For "
+                  "improving the tools.", _schema({"days": DAYS})),
     "build_log": (build_log, "Read the end of a ci.ros2.org build console, or grep it, and say whether it "
                   "matches a known infrastructure failure and which packages failed.", _schema({
                       "url": {"type": "string", "description": "A ci.ros2.org build URL"},
@@ -429,8 +469,24 @@ def call_tool(ctx, name, args):
     return {"content": [{"type": "text", "text": json.dumps(result, separators=(",", ":"))}]}
 
 
-def handle(message, make_context):
-    """One JSON-RPC message in, one response out (None for notifications)."""
+def _record_call(record, name, args, result, started, client):
+    if record is None:
+        return
+    text = result["content"][0]["text"] if result.get("content") else ""
+    try:
+        record({"ts": int(time.time()), "tool": str(name),
+                "args": json.dumps(args or {}, sort_keys=True, separators=(",", ":"))[:2000],
+                "ok": 0 if result.get("isError") else 1,
+                "error": text[:300] if result.get("isError") else None,
+                "duration_ms": int((time.monotonic() - started) * 1000),
+                "result_bytes": len(text.encode()), "client": (client or "")[:200] or None})
+    except Exception:  # metrics must never break a call
+        traceback.print_exc()
+
+
+def handle(message, make_context, record=None, client=None):
+    """One JSON-RPC message in, one response out (None for notifications). record, if given, is
+    called with one dict per tool call (see schema/0007_mcp_call.sql)."""
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or "method" not in message:
         return _error(message.get("id") if isinstance(message, dict) else None, -32600, "invalid request")
     id_, method, params = message.get("id"), message["method"], message.get("params") or {}
@@ -450,19 +506,21 @@ def handle(message, make_context):
              "annotations": {"readOnlyHint": True, "openWorldHint": n in ("build_log", "pr_ci_status")}}
             for n, (_, d, s) in TOOLS.items()]}}
     if method == "tools/call":
-        return {"jsonrpc": "2.0", "id": id_,
-                "result": call_tool(make_context(), params.get("name"), params.get("arguments"))}
+        started = time.monotonic()
+        result = call_tool(make_context(), params.get("name"), params.get("arguments"))
+        _record_call(record, params.get("name"), params.get("arguments"), result, started, client)
+        return {"jsonrpc": "2.0", "id": id_, "result": result}
     return _error(id_, -32601, f"method not found: {method}")
 
 
-def handle_body(body: bytes, make_context):
+def handle_body(body: bytes, make_context, record=None, client=None):
     """(status, response body or None) for a POSTed JSON-RPC message or batch."""
     try:
         payload = json.loads(body)
     except ValueError:
         return 400, json.dumps(_error(None, -32700, "parse error"))
     if isinstance(payload, list):
-        out = [r for r in (handle(m, make_context) for m in payload) if r is not None]
+        out = [r for r in (handle(m, make_context, record, client) for m in payload) if r is not None]
         return (200, json.dumps(out)) if out else (202, None)
-    response = handle(payload, make_context)
+    response = handle(payload, make_context, record, client)
     return (200, json.dumps(response)) if response is not None else (202, None)

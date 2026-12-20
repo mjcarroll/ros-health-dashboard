@@ -26,6 +26,7 @@ def prune(store, ts: int) -> None:
         ("DELETE FROM test_fetch WHERE ts < ?", [recent]),
         ("DELETE FROM observation WHERE ts < ?", [old]),
         ("DELETE FROM pkg_failure WHERE resolved IS NOT NULL AND resolved < ?", [old]),
+        ("DELETE FROM mcp_call WHERE ts < ?", [old]),
     ])
 
 
