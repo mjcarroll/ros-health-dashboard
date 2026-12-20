@@ -5,17 +5,22 @@
   A local SQLite file holds what the live page needs in between.
 - Runs every other collector hourly, each time in a fresh process so that nothing cached or marked
   as down outlives the run.
+- Serves a read-only MCP endpoint at POST /mcp (rhd.mcp) when MCP_TOKEN is set; clients send it as
+  a bearer token.
 
 GitHub Actions still renders and publishes the page from the shared store.
 """
 
+import hmac
+import os
 import subprocess
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import jenkins
+from . import jenkins, mcp
+from .alerts import Thresholds
 from .collectors import build_collectors
 from .models import Observation
 from .render import WINDOW_DAYS, _ci_queue
@@ -69,11 +74,14 @@ class LiveQueue:
             self.local.execute([("DELETE FROM observation WHERE ts = ?", [int(now)])])
 
 
-def handler(live):
+def handler(live, mcp_context=None, mcp_token=None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             path = self.path.split("?")[0]
-            if path == "/health":
+            if path == "/mcp":
+                # No server-initiated stream: every tool answers in the POST response.
+                self.reply(405, "", "text/plain", {"Allow": "POST"})
+            elif path == "/health":
                 self.reply(200, "ok")
             elif path == "/queue" and live.html:
                 self.reply(200, live.html)
@@ -82,13 +90,28 @@ def handler(live):
             else:
                 self.reply(404, "not found")
 
-        def reply(self, status, body):
+        def do_POST(self):
+            if self.path.split("?")[0] != "/mcp" or not (mcp_token and mcp_context):
+                return self.reply(404, "not found")
+            given = self.headers.get("Authorization", "")
+            if not hmac.compare_digest(given.encode(), f"Bearer {mcp_token}".encode()):
+                return self.reply(401, "unauthorized", "text/plain", {"WWW-Authenticate": "Bearer"})
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 1 << 20:
+                return self.reply(413, "too large", "text/plain")
+            status, body = mcp.handle_body(self.rfile.read(length), mcp_context)
+            self.reply(status, body or "", "application/json", cors=False)
+
+        def reply(self, status, body, content_type="text/html; charset=utf-8", headers=None, cors=True):
             data = body.encode()
             self.send_response(status)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Cache-Control", "max-age=30")
+            if cors:
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cache-Control", "max-age=30")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(data)
 
@@ -130,5 +153,23 @@ def serve(config: dict, config_path: str, db: str, port: int) -> None:
     threading.Thread(target=every, args=(QUEUE_EVERY_S, queue, "ci_queue"), daemon=True).start()
     if others:
         threading.Thread(target=every, args=(OTHERS_EVERY_S, collect_others, "collect"), daemon=True).start()
-    print(f"serving on :{port}", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", port), handler(live)).serve_forever()
+    mcp_token = os.environ.get("MCP_TOKEN")
+    print(f"serving on :{port}{' with /mcp' if mcp_token else ''}", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", port),
+                        handler(live, mcp_context_factory(db, config), mcp_token)).serve_forever()
+
+
+def mcp_context_factory(db: str, config: dict):
+    """A fresh tool context per call. D1 is a stateless HTTP client, so one is shared across request
+    threads; a local SQLite connection belongs to its thread, so local runs open one per call."""
+    thresholds = Thresholds.from_config(config.get("alerts"))
+    shared = {}
+
+    def make():
+        if os.environ.get("D1_DATABASE_ID"):
+            if "store" not in shared:
+                shared["store"] = open_store(db)
+            return mcp.Context(shared["store"], thresholds)
+        return mcp.Context(SqliteStore(db), thresholds)
+
+    return make
