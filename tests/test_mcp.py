@@ -1,0 +1,192 @@
+import json
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+from rhd import mcp
+from rhd.models import Build, BuildClass, Observation, QueueSnapshot, TestFailures
+from rhd.serve import handler
+from rhd.store import SqliteStore
+
+NOW = 1_800_000_000
+CI = "https://ci.ros2.org/job"
+
+
+def seeded(tmp_path):
+    store = SqliteStore(str(tmp_path / "rhd.db"))
+    day = 86400
+    store.write(NOW, [
+        Build("ci.ros2.org", "nightly", "nightly_linux_debug", 10, NOW - 3 * day, "SUCCESS", 1, f"{CI}/nightly_linux_debug/10/"),
+        Build("ci.ros2.org", "nightly", "nightly_linux_debug", 11, NOW - 2 * day, "FAILURE", 1, f"{CI}/nightly_linux_debug/11/"),
+        Build("ci.ros2.org", "nightly", "nightly_linux_debug", 12, NOW - day, "FAILURE", 1, f"{CI}/nightly_linux_debug/12/"),
+        Build("ci.ros2.org", "nightly", "nightly_win_rep", 7, NOW - day, "UNSTABLE", 1, f"{CI}/nightly_win_rep/7/", 2, 0, 900),
+        Build("ci.ros2.org", "pr", "ci_linux", 99, NOW - day, "FAILURE", 1, f"{CI}/ci_linux/99/"),
+        BuildClass("ci.ros2.org", "nightly_linux_debug", 11, NOW - 2 * day, "infra", "disk full"),
+        BuildClass("ci.ros2.org", "nightly_linux_debug", 12, NOW - day, "code", "rclcpp"),
+        TestFailures("ci.ros2.org", "nightly_win_rep", 7, NOW - day,
+                     [("rclcpp.TestSpin", "spin_some", 2, 6), ("demo_nodes_cpp", "test_tutorial", 1, 7)]),
+        TestFailures("ci.ros2.org", "nightly_linux_debug", 12, NOW - day, [("rclcpp.TestSpin", "spin_some", 1, 12)]),
+        Observation("rosdistro", "open_prs", 41),
+        Observation("rosdistro", "days_since_last_merge", 0.4),
+        Observation("release_status", "commits_since_release", 5,
+                    {"distro": "jazzy", "repo": "ros2/rclcpp", "tag": "28.1.2", "branch": "jazzy"}),
+        Observation("release_status", "commits_since_release", 0,
+                    {"distro": "jazzy", "repo": "ros2/rcl", "tag": "9.2.1", "branch": "jazzy"}),
+        Observation("release_status", "commits_since_release", 3,
+                    {"distro": "rolling", "repo": "ros2/rcl", "tag": "10.0.0", "branch": "rolling"}),
+        QueueSnapshot("ci_queue", json.dumps({"pools": []})),
+    ])
+    store.execute([(
+        "INSERT INTO pkg_failure (distro, col, pkg, state, jenkins, version, url, first_seen) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [d, col, pkg, "missing", "FAILURE", "1.0.0", "u", NOW - 3600])
+        for d, col, pkg in [("rolling", "R64", "nav2_core"), ("rolling", "Rv8", "nav2_core"),
+                            ("rolling", "R64", "slam_toolbox"), ("jazzy", "J64", "other")]])
+    return store
+
+
+def call(store, name, args=None, client=None):
+    out = mcp.call_tool(mcp.Context(store, now=NOW, jenkins_client=client), name, args or {})
+    assert not out.get("isError"), out
+    return json.loads(out["content"][0]["text"])
+
+
+def test_nightly_status_history_and_streak(tmp_path):
+    jobs = {j["job"]: j for j in call(seeded(tmp_path), "nightly_status", {"days": 5})["jobs"]}
+    assert "ci_linux" not in jobs  # PR jobs are not nightlies
+    debug = jobs["nightly_linux_debug"]
+    assert debug["history"] == "FfS"
+    # The infra failure ends the streak of real failures.
+    assert debug["consecutive_real_failures"] == 1
+    assert debug["last"]["failure_reason"] == "rclcpp"
+    assert jobs["nightly_win_rep"]["last"]["failed_tests"] == 2
+
+
+def test_nightly_status_failing_only(tmp_path):
+    store = seeded(tmp_path)
+    store.write(NOW, [Build("ci.ros2.org", "nightly", "nightly_ok", 1, NOW - 60, "SUCCESS", 1, "u")])
+    names = [j["job"] for j in call(store, "nightly_status", {"failing_only": True})["jobs"]]
+    assert "nightly_ok" not in names and "nightly_linux_debug" in names
+
+
+def test_failing_tests_groups_by_test_across_jobs(tmp_path):
+    store = seeded(tmp_path)
+    out = call(store, "failing_tests", {"days": 3})
+    first = out["tests"][0]
+    assert first["test"] == "rclcpp.TestSpin.spin_some"
+    assert set(first["jobs"]) == {"nightly_win_rep", "nightly_linux_debug"}
+    assert first["max_age"] == 2
+    assert call(store, "failing_tests", {"match": "demo"})["count"] == 1
+
+
+def test_package_failures_by_distro(tmp_path):
+    out = call(seeded(tmp_path), "package_failures", {"distro": "rolling"})
+    assert out["count"] == 2
+    assert out["packages"][0]["package"] == "nav2_core"
+    assert set(out["packages"][0]["platforms"]) == {"R64", "Rv8"}
+
+
+def test_release_status_filters_distro_and_released(tmp_path):
+    store = seeded(tmp_path)
+    out = call(store, "release_status", {"distro": "jazzy"})
+    assert [r["repo"] for r in out["repos"]] == ["ros2/rclcpp"]
+    assert out["repos"][0]["commits_since_release"] == 5
+    assert call(store, "release_status", {"distro": "jazzy", "min_commits": 0})["count"] == 2
+
+
+def test_rosdistro_and_queue(tmp_path):
+    store = seeded(tmp_path)
+    assert call(store, "rosdistro_queue")["metrics"]["open_prs"] == 41
+    assert call(store, "ci_queue")["snapshot"] == {"pools": []}
+
+
+def test_health_summary_runs(tmp_path):
+    out = call(seeded(tmp_path), "health_summary")
+    assert isinstance(out["alerts"], list)
+
+
+class FakeJenkins:
+    def __init__(self, text):
+        self.text, self.asked = text, None
+
+    def console_tail(self, job, number, nbytes):
+        self.asked = (job, number, nbytes)
+        return self.text
+
+
+def test_build_log_tail_grep_and_infra(tmp_path):
+    log = "\n".join(["setup"] * 5 + ["error: boom in rclcpp", "after", "x"] + ["E: Failed to fetch http://m/p.deb"])
+    client = FakeJenkins(log)
+    out = call(seeded(tmp_path), "build_log", {"url": f"{CI}/nightly_linux_debug/12/console", "grep": "boom",
+                                               "context": 1}, client)
+    assert client.asked == ("nightly_linux_debug", 12, 64 * 1024)
+    assert out["log"] == "setup\nerror: boom in rclcpp\nafter"
+    assert out["infra_signature"].startswith("apt package download failed")
+
+
+def test_build_log_rejects_other_hosts(tmp_path):
+    out = mcp.call_tool(mcp.Context(seeded(tmp_path), now=NOW), "build_log",
+                        {"url": "https://build.ros2.org/job/Rci__nightly/1/"})
+    assert out["isError"] and "bot challenge" in out["content"][0]["text"]
+
+
+def test_bad_arguments_are_tool_errors(tmp_path):
+    store = seeded(tmp_path)
+    ctx = mcp.Context(store, now=NOW)
+    assert mcp.call_tool(ctx, "package_failures", {})["isError"]
+    assert mcp.call_tool(ctx, "failing_tests", {"days": "x"})["isError"]
+    assert mcp.call_tool(ctx, "failing_tests", {"match": "("})["isError"]
+    assert mcp.call_tool(ctx, "nope", {})["isError"]
+
+
+def test_protocol(tmp_path):
+    store = seeded(tmp_path)
+    make = lambda: mcp.Context(store, now=NOW)
+    init = mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                       "params": {"protocolVersion": "2025-03-26"}}, make)
+    assert init["result"]["protocolVersion"] == "2025-03-26"
+    assert mcp.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}, make) is None
+    tools = mcp.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, make)["result"]["tools"]
+    assert len(tools) == 8 and all(t["annotations"]["readOnlyHint"] for t in tools)
+    assert mcp.handle({"jsonrpc": "2.0", "id": 3, "method": "bogus"}, make)["error"]["code"] == -32601
+    assert mcp.handle_body(b"{", make)[0] == 400
+    assert mcp.handle_body(b'{"jsonrpc":"2.0","method":"notifications/initialized"}', make) == (202, None)
+
+
+def post(port, body, token=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/mcp", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json",
+                                          **({"Authorization": f"Bearer {token}"} if token else {})})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, json.load(resp)
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+
+def test_http_endpoint_requires_token(tmp_path):
+    seeded(tmp_path)
+    db = str(tmp_path / "rhd.db")
+    make = lambda: mcp.Context(SqliteStore(db), now=NOW)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler(None, make, "s3cret"))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "rosdistro_queue", "arguments": {}}}
+        assert post(port, msg)[0] == 401
+        assert post(port, msg, "wrong")[0] == 401
+        status, body = post(port, msg, "s3cret")
+        assert status == 200
+        assert json.loads(body["result"]["content"][0]["text"])["metrics"]["open_prs"] == 41
+    finally:
+        server.shutdown()
+
+
+def test_http_endpoint_off_without_token(tmp_path):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler(None))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        assert post(server.server_address[1], {"jsonrpc": "2.0", "id": 1, "method": "ping"}, "x")[0] == 404
+    finally:
+        server.shutdown()
