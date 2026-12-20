@@ -17,6 +17,9 @@ MAX_ATTEMPTS = 5
 _down: dict[str, str] = {}
 
 
+READ_METHODS = ("GET", "HEAD")
+
+
 class HostDown(RuntimeError):
     pass
 
@@ -57,6 +60,9 @@ class Jenkins:
         return self.text(f"{base}?start={max(0, int(size) - nbytes)}")
 
     def _fetch(self, path: str, method: str = "GET") -> tuple[dict[str, str] | None, str | None]:
+        # Read-only by construction: the credentials may carry more rights than this service needs.
+        if method not in READ_METHODS:
+            raise ValueError(f"refusing {method}: this client only reads")
         if self.base in _down:
             raise HostDown(f"{self.base} is down ({_down[self.base]}); skipped")
         url = self.base + quote(path)

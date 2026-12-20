@@ -56,6 +56,13 @@ views = ["Rci", "Lci", "Jci", "Hci"]
 match = "nightly"
 days = 2
 history = 6
+# Failing tests: build.ros2.org's bot challenge blocks the XML test report API but lets authenticated
+# clients read the JSON one. JSON reports carry every case (several MB), so only builds with test
+# failures are fetched, once each.
+tests = true
+test_report = "json"
+test_days = 1
+max_test_fetches = 20
 # Failures diagnosed by hand ("job#number" = reason). build.ros2.org consoles are behind a bot
 # challenge, so its infra failures cannot be recognised from the console automatically.
 [collectors.infra_builds]

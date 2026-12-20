@@ -1,5 +1,6 @@
 """Recent builds of selected Jenkins jobs, for the nightly status matrix."""
 
+import json
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -22,6 +23,10 @@ def _tests(actions: list[dict]) -> tuple[int | None, int | None, int | None]:
 
 FAILED_CASES = ("/job/{job}/{number}/testReport/api/xml"
                 "?xpath=//case[status='FAILED' or status='REGRESSION']&wrapper=cases")
+# The JSON API cannot filter by status, so this returns every case (several MB on build.ros2.org);
+# it is the one test report path build.ros2.org serves to authenticated clients past its bot challenge.
+ALL_CASES_JSON = "/job/{job}/{number}/testReport/api/json?tree=suites[cases[className,name,status,age,failedSince]]"
+FAILED_STATUSES = {"FAILED", "REGRESSION"}
 
 
 # Well-known Jenkins/infrastructure failure signatures, matched against the end of the console.
@@ -87,8 +92,10 @@ class JenkinsCollector:
     match       regex a job name must match (search, not full match)
     days        only keep builds started within this many days
     history     max builds fetched per job
-    tests       also record the failing tests of completed builds (servers that serve test
-                reports; build.ros2.org does not)
+    tests       also record the failing tests of completed builds that have test failures
+    test_report "xml" (default: server-side filtered to failing cases) or "json" (all cases, filtered
+                here; for build.ros2.org, whose bot challenge blocks the XML API but not the JSON
+                API for authenticated clients)
     test_days   only fetch test reports of builds this recent (days). The default of 1 is
                 "last night": older builds are never fetched, to go easy on Jenkins
     max_test_fetches   cap per run: each report costs Jenkins seconds to render, so a backfill
@@ -105,7 +112,7 @@ class JenkinsCollector:
 
     def __init__(self, label, base_url, user_env, token_env, views=None, group="nightly",
                  match="nightly", days=30, history=40, tests=False, test_days=1,
-                 max_test_fetches=20, classify_console=False, classify_days=1, max_classify=10,
+                 max_test_fetches=20, test_report="xml", classify_console=False, classify_days=1, max_classify=10,
                  infra_patterns=(), infra_builds=None, client=None, name=None):
         self.name = name or f"jenkins:{label}"
         self.label = label
@@ -116,6 +123,9 @@ class JenkinsCollector:
         self.history = history
         self.client = client or Jenkins(base_url, user_env, token_env)
         self.tests, self.test_days, self.max_test_fetches = tests, test_days, max_test_fetches
+        if test_report not in ("xml", "json"):
+            raise ValueError(f"test_report must be xml or json, not {test_report!r}")
+        self.test_report = test_report
         self.fetched: set[tuple] = set()
         self.classify_console, self.classify_days, self.max_classify = classify_console, classify_days, max_classify
         self.patterns = [(re.compile(p), r) for p, r in INFRA_PATTERNS] + [
@@ -143,6 +153,8 @@ class JenkinsCollector:
         return BuildClass(b.server, b.job, b.number, b.ts, "code", crumb)
 
     def _failing_tests(self, b: Build) -> TestFailures | None:
+        if self.test_report == "json":
+            return self._failing_tests_json(b)
         text = self.client.text(FAILED_CASES.format(job=b.job, number=b.number))
         if text is None:
             return None
@@ -153,6 +165,19 @@ class JenkinsCollector:
             raise PermissionError(f"{self.label} did not return a test report for {b.job} #{b.number}")
         cases = [(c.findtext("className") or "", c.findtext("name") or "", _int(c, "age"),
                   _int(c, "failedSince")) for c in root.iter("case")]
+        return TestFailures(b.server, b.job, b.number, b.ts, cases)
+
+    def _failing_tests_json(self, b: Build) -> TestFailures | None:
+        text = self.client.text(ALL_CASES_JSON.format(job=b.job, number=b.number))
+        if text is None:
+            return None
+        try:
+            data = json.loads(text)
+        except ValueError:
+            raise PermissionError(f"{self.label} did not return a test report for {b.job} #{b.number}")
+        cases = [(c.get("className") or "", c.get("name") or "", c.get("age"), c.get("failedSince"))
+                 for s in data.get("suites") or [] for c in s.get("cases") or []
+                 if c.get("status") in FAILED_STATUSES]
         return TestFailures(b.server, b.job, b.number, b.ts, cases)
 
     def _jobs(self) -> list[tuple[str, str]]:
