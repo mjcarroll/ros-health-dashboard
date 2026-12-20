@@ -122,6 +122,9 @@ def failing_tests(ctx, args):
            "FROM test_failure t LEFT JOIN build b "
            "ON b.server = t.server AND b.job = t.job AND b.number = t.number WHERE t.ts >= ?")
     params: list = [since]
+    if args.get("server"):
+        sql += " AND t.server = ?"
+        params.append(args["server"])
     if args.get("job"):
         sql += " AND t.job = ?"
         params.append(args["job"])
@@ -133,12 +136,12 @@ def failing_tests(ctx, args):
             continue
         t = tests.setdefault(name, {"test": name, "jobs": {}, "max_age": 0})
         if r["job"] not in t["jobs"]:  # newest build per job only
-            t["jobs"][r["job"]] = {"build": r["number"], "age": r["age"], "failing_since": r["since"],
-                                   "url": r["url"]}
+            t["jobs"][r["job"]] = {"server": r["server"], "build": r["number"], "age": r["age"],
+                                   "failing_since": r["since"], "url": r["url"]}
             t["max_age"] = max(t["max_age"], r["age"] or 0)
     ranked = sorted(tests.values(), key=lambda t: (-len(t["jobs"]), -t["max_age"], t["test"]))
-    return {"days": days, "server": "ci.ros2.org (build.ros2.org test reports are not collected)",
-            "count": len(ranked), "tests": ranked[:limit]}
+    return {"days": days, "server": args.get("server") or "all", "count": len(ranked),
+            "tests": ranked[:limit]}
 
 
 def package_failures(ctx, args):
@@ -403,9 +406,10 @@ TOOLS = {
                            "days": DAYS,
                            "failing_only": {"type": "boolean", "description": "Only jobs whose last build "
                                             "did not succeed"}})),
-    "failing_tests": (failing_tests, "Tests failing in recent ci.ros2.org nightlies, grouped by test, with "
-                      "the jobs each fails in and how many builds in a row.", _schema({
+    "failing_tests": (failing_tests, "Tests failing in recent nightlies on ci.ros2.org and build.ros2.org, "
+                      "grouped by test, with the jobs each fails in and how many builds in a row.", _schema({
                           "days": DAYS, "job": {"type": "string"},
+                          "server": {"type": "string", "enum": ["ci.ros2.org", "build.ros2.org"]},
                           "match": {"type": "string", "description": "Regex on class.name, e.g. rclcpp"},
                           "limit": {"type": "integer"}})),
     "package_failures": (package_failures, "Packages not built on build.ros2.org for a distro, per "

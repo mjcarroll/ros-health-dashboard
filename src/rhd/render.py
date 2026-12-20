@@ -636,11 +636,13 @@ def _test_url(build_url: str, cls: str, name: str) -> str:
     return f"{build_url}testReport/{safe(pkg) if pkg else '(root)'}/{safe(leaf or cls)}/{safe(name)}/"
 
 
-def _tests(store: Store, server: str, now: float, limit: int = 60) -> str:
+def _tests(store: Store, server: str, now: float, limit: int = 60, job_prefix: str = "") -> str:
     since = int(now) - MATRIX_DAYS * 86400
-    fails = store.query(
+    fails = [r for r in store.query(
         "SELECT job, number, ts, class, name, age FROM test_failure WHERE server = ? AND ts >= ?", [server, since])
-    fetched = store.query("SELECT job, number FROM test_fetch WHERE server = ? AND ts >= ?", [server, since])
+        if r["job"].startswith(job_prefix)]
+    fetched = [r for r in store.query("SELECT job, number FROM test_fetch WHERE server = ? AND ts >= ?",
+                                      [server, since]) if r["job"].startswith(job_prefix)]
     if not fetched:
         return ""
     urls = {(r["job"], r["number"]): r["url"] for r in store.query(
@@ -1096,7 +1098,8 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None,
         content, failing = "", 0
         if jobs:
             table, failing = _matrix(jobs, now)
-            content += f"<h3>{view} nightly jobs on {BUILD_SERVER}</h3>" + LEGEND + table
+            content += (f"<h3>{view} nightly jobs on {BUILD_SERVER}</h3>" + LEGEND + table
+                        + _tests(store, BUILD_SERVER, now, job_prefix=f"{view}__"))
         content += _build_queue(distro, queue)
         content += _subtabs(distro, [
             ("", "Package build status", _packages(distro, series, failures.get(distro, []), now)),

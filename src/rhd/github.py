@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 
@@ -26,6 +27,9 @@ def rest(path: str) -> dict:
 
 
 def graphql(query: str, variables: dict, token: str | None = None) -> dict:
+    # Read-only by construction: never send a mutation, whatever the token allows.
+    if re.match(r"\s*mutation\b", query):
+        raise ValueError("refusing a GraphQL mutation: this client only reads")
     token = token or os.environ.get("GITHUB_TOKEN")
     if not token:
         raise RuntimeError("GITHUB_TOKEN is required for the GitHub GraphQL API")

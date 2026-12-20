@@ -258,3 +258,60 @@ def test_hand_diagnosed_builds_are_infra_without_reading_consoles():
     assert got[4] == ("infra", "source checkout failed")
     assert got[2] == ("infra", "by hand")  # wins over the automatic no-executor-time class
     assert 5 not in got and client.calls == []
+
+
+class ReportClient(StubClient):
+    def __init__(self, responses, reports):
+        super().__init__(responses)
+        self.reports, self.asked = reports, []
+
+    def text(self, path):
+        self.asked.append(path)
+        return self.reports.get(path.split("?")[0])
+
+
+def test_json_test_reports_keep_only_failing_cases():
+    import json
+    from rhd.models import TestFailures
+    report = json.dumps({"suites": [{"cases": [
+        {"className": "rclcpp", "name": "test_time", "status": "FAILED", "age": 1, "failedSince": 2},
+        {"className": "rclcpp", "name": "test_ok", "status": "PASSED", "age": 0, "failedSince": 0},
+        {"className": "tf2_ros", "name": "test_listener", "status": "REGRESSION", "age": 1, "failedSince": 2},
+        {"className": "x", "name": "skipped", "status": "SKIPPED", "age": 0, "failedSince": 0}]}]})
+    base = collector().client.responses
+    client = ReportClient(base, {"/job/nightly_a/2/testReport/api/json": report})
+    c = JenkinsCollector(label="build.example", base_url="x", user_env="U", token_env="T", match="^nightly_",
+                         client=client, tests=True, test_report="json", test_days=2)
+    tf = [r for r in c.collect() if isinstance(r, TestFailures)]
+    # Only the finished build with test failures is fetched, through the JSON API.
+    assert [p.split("?")[0] for p in client.asked] == ["/job/nightly_a/2/testReport/api/json"]
+    assert sorted(tf[0].cases) == [("rclcpp", "test_time", 1, 2), ("tf2_ros", "test_listener", 1, 2)]
+
+
+def test_json_test_report_bot_page_stops_fetching():
+    base = collector().client.responses
+    client = ReportClient(base, {"/job/nightly_a/2/testReport/api/json": "<!doctype html>not a bot"})
+    c = JenkinsCollector(label="build.example", base_url="x", user_env="U", token_env="T", match="^nightly_",
+                         client=client, tests=True, test_report="json", test_days=2)
+    from rhd.models import TestFailures
+    assert not [r for r in c.collect() if isinstance(r, TestFailures)]
+
+
+def test_bad_test_report_format_is_rejected():
+    import pytest
+    with pytest.raises(ValueError):
+        JenkinsCollector(label="b", base_url="x", user_env="U", token_env="T", client=object(), test_report="yaml")
+
+
+def test_clients_only_read(monkeypatch):
+    import pytest
+    from rhd import github, jenkins
+    monkeypatch.setenv("U", "u")
+    monkeypatch.setenv("T", "t")
+    client = jenkins.Jenkins("https://example.invalid", "U", "T")
+    for method in ("POST", "PUT", "DELETE"):
+        with pytest.raises(ValueError, match="only reads"):
+            client.text("/job/x/build", method=method)
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    with pytest.raises(ValueError, match="mutation"):
+        github.graphql("  mutation { addComment(input: {}) { clientMutationId } }", {})
