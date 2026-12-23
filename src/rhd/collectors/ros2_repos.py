@@ -1,4 +1,4 @@
-"""Per-repository state of everything listed in ros2/ros2's ros2.repos.
+"""Per-repository state of everything listed in ros2/ros2's ros2.repos, plus extra repos.
 
 `ros2_repos`: open and recently closed issues and PRs of each repo.
 `release_status`: per distro, the latest tag on the release branch and the commits since it.
@@ -72,6 +72,7 @@ def pick_tag(nodes: list[dict], branch: str) -> dict | None:
 class _Daily:
     source: str
     labels: dict = {}
+    extra: tuple = ()
     store = None
     interval_s = MIN_INTERVAL_S
 
@@ -97,6 +98,7 @@ class _Daily:
         repos = parse_repos(self.page_fetch(REPOS_URL.format(self.ref)))
         if not repos:
             raise RuntimeError(f"no repositories found in ros2.repos at {self.ref}")
+        repos += [(slug, self.ref) for slug in self.extra if slug not in dict(repos)]
         out, errors = [], []
         for slug, branch in repos:
             try:
@@ -113,8 +115,9 @@ class _Daily:
 class Ros2ReposCollector(_Daily):
     source = "ros2_repos"
 
-    def __init__(self, ref: str = "rolling", page_fetch=fetch):
-        self.name, self.ref, self.page_fetch = "ros2_repos", ref, page_fetch
+    def __init__(self, ref: str = "rolling", extra: tuple = (), page_fetch=fetch):
+        # extra: repos that are not in ros2.repos but are ROS 2 work, e.g. ros2/ros2 and ros2/ros2_documentation
+        self.name, self.ref, self.page_fetch, self.extra = "ros2_repos", ref, page_fetch, tuple(extra)
 
     def one(self, slug, branch):
         owner, name = slug.split("/")

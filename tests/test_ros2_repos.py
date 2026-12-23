@@ -63,3 +63,11 @@ def test_force_ignores_a_recent_run(monkeypatch):
     assert collector._recent()
     monkeypatch.setenv("RHD_FORCE", "true")
     assert not collector._recent()
+
+
+def test_ros2_repos_covers_extra_repos(monkeypatch):
+    state = {"repository": {"openPrs": {"totalCount": 1}, "openIssues": {"totalCount": 2}},
+             "prClosed": {"issueCount": 0}, "issueClosed": {"issueCount": 0}}
+    monkeypatch.setattr(ros2_repos, "graphql", lambda q, v: state)
+    c = ros2_repos.Ros2ReposCollector(extra=["ros2/ros2_documentation", "ros2/rcl"], page_fetch=lambda url: REPOS)
+    assert sorted({o.labels["repo"] for o in c.collect()}) == ["ros2/rcl", "ros2/ros2_documentation"]

@@ -11,6 +11,14 @@ type = "github_repo"
 repo = "ros2-gbp/ros2-gbp-github-org"
 
 [[collectors]]
+type = "github_repo"
+repo = "ros2/ros2"
+
+[[collectors]]
+type = "github_repo"
+repo = "ros2/ros2_documentation"
+
+[[collectors]]
 type = "jenkins"
 label = "ci.ros2.org"
 base_url = "https://ci.ros2.org"
@@ -94,8 +102,10 @@ type = "ci_queue"
 type = "build_queue"
 
 # Issue and PR state of every repo in ros2.repos, and unreleased commits per released distro (daily).
+# `extra` adds repos that are not in ros2.repos (state only, no release status).
 [[collectors]]
 type = "ros2_repos"
+extra = ["ros2/ros2", "ros2/ros2_documentation"]
 
 [[collectors]]
 type = "release_status"
