@@ -59,7 +59,11 @@ class Jenkins:
             return None
         return self.text(f"{base}?start={max(0, int(size) - nbytes)}")
 
-    def _fetch(self, path: str, method: str = "GET") -> tuple[dict[str, str] | None, str | None]:
+    def console_head(self, job: str, number: int, nbytes: int = 600000) -> str | None:
+        """The first nbytes of a build's console; the rest is not downloaded. None on 404."""
+        return self._fetch(f"/job/{job}/{number}/logText/progressiveText?start=0", limit=nbytes)[1]
+
+    def _fetch(self, path: str, method: str = "GET", limit: int = -1) -> tuple[dict[str, str] | None, str | None]:
         # Read-only by construction: the credentials may carry more rights than this service needs.
         if method not in READ_METHODS:
             raise ValueError(f"refusing {method}: this client only reads")
@@ -75,7 +79,7 @@ class Jenkins:
             try:
                 with urllib.request.urlopen(req, timeout=120) as resp:
                     headers = {k.lower(): v for k, v in resp.headers.items()}
-                    return headers, (None if method == "HEAD" else resp.read().decode("utf-8", "replace"))
+                    return headers, (None if method == "HEAD" else resp.read(limit).decode("utf-8", "replace"))
             except urllib.error.HTTPError as e:
                 if e.code == 404:
                     return None, None

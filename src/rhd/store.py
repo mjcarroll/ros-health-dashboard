@@ -5,7 +5,7 @@ import urllib.request
 from pathlib import Path
 from typing import Protocol
 
-from .models import Build, BuildClass, Observation, QueueSnapshot, TestFailures
+from .models import Build, BuildClass, CcacheStats, Observation, QueueSnapshot, TestFailures
 
 SCHEMA_DIR = Path(__file__).resolve().parents[2] / "schema"
 
@@ -25,6 +25,10 @@ INSERT_TEST_FAILURE = (
 INSERT_QUEUE_SNAPSHOT = "INSERT OR REPLACE INTO queue_snapshot (source, ts, data) VALUES (?, ?, ?)"
 INSERT_BUILD_CLASS = (
     "INSERT OR REPLACE INTO build_class (server, job, number, ts, kind, reason) VALUES (?, ?, ?, ?, ?, ?)"
+)
+INSERT_CCACHE_STATS = (
+    "INSERT OR REPLACE INTO ccache_stats (server, job, number, ts, agent, hits, misses, cleanups, "
+    "size_gb, limit_gb) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 
@@ -49,6 +53,9 @@ def statements(ts: int, records: list) -> list[tuple[str, list]]:
             out.append((INSERT_QUEUE_SNAPSHOT, [r.source, ts, r.data]))
         elif isinstance(r, BuildClass):
             out.append((INSERT_BUILD_CLASS, [r.server, r.job, r.number, r.ts, r.kind, r.reason]))
+        elif isinstance(r, CcacheStats):
+            out.append((INSERT_CCACHE_STATS, [r.server, r.job, r.number, r.ts, r.agent, r.hits, r.misses,
+                                              r.cleanups, r.size_gb, r.limit_gb]))
         elif isinstance(r, Build):
             out.append((INSERT_BUILD, [r.server, r.grp, r.job, r.number, r.ts, r.result,
                                        r.duration_s, r.fail, r.skip, r.total, r.url]))

@@ -98,6 +98,7 @@ table.matrix { border-collapse:separate; border-spacing:2px; font-size:.85em; }
 .matrix tr.totals td .f { color:var(--warn); }
 a.c { display:block; min-width:2rem; text-align:center; padding:.2rem 0; border-radius:4px; text-decoration:none; font-weight:600; }
 a.c sup { font-weight:400; font-size:.7em; }
+a.cc { min-width:3.4rem; } a.cc small { display:block; font-weight:400; }
 .SUCCESS { background:var(--ok-bg); color:var(--ok); } .UNSTABLE { background:var(--warn-bg); color:var(--warn); }
 .FAILURE { background:var(--bad-bg); color:var(--bad); } .RUNNING { background:var(--run-bg); color:var(--run); }
 .ABORTED, .NOT_BUILT, .OTHER { background:var(--off-bg); color:var(--off); }
@@ -407,6 +408,47 @@ def _matrix(jobs: dict[str, dict], now: float) -> tuple[str, int]:
     table = (f'{note}<div class="scroll"><table class="matrix"><tr><th></th>{head}</tr>'
              f'{"".join(body)}{_totals(jobs, days)}</table></div>')
     return table, failing
+
+
+def _ccache(store: Store, now: float) -> str:
+    """Hit rate and duration of each nightly that uses ccache, one row per job and one column per day."""
+    jobs: dict[str, dict] = defaultdict(lambda: defaultdict(list))
+    for r in store.query(
+        "SELECT s.job, s.number, s.ts, s.agent, s.hits, s.misses, s.cleanups, s.size_gb, s.limit_gb, "
+        "b.duration_s, b.url FROM ccache_stats s JOIN build b USING (server, job, number) "
+        "WHERE s.server = ? AND b.grp = 'nightly' AND s.ts >= ? AND s.hits + s.misses > 0",
+        [CI_SERVER, int(now) - WINDOW_DAYS * 86400]):
+        jobs[r["job"]][datetime.fromtimestamp(r["ts"], timezone.utc).date()].append(r)
+    if not jobs:
+        return ""
+    days, _ = _columns(jobs, now)
+    head = "".join(f'<th title="{d:%Y-%m-%d}">{d:%m-%d}<br>{d:%a}</th>' for d in days)
+    body = []
+    for job, by_day in sorted(jobs.items()):
+        cells = []
+        for d in days:
+            if d not in by_day:
+                cells.append("<td></td>")
+                continue
+            b = max(by_day[d], key=lambda x: x["ts"])
+            rate = 100 * b["hits"] / (b["hits"] + b["misses"])
+            title = (f"#{b['number']} · {b['hits']:,} hits, {b['misses']:,} misses · took "
+                     f"{_duration(b['duration_s'])} · {b['agent'] or 'unknown agent'}")
+            if b["size_gb"] is not None:
+                title += f" · cache {b['size_gb']:g} of {b['limit_gb']:g} GB"
+            if b["cleanups"]:
+                title += f" · full: {b['cleanups']:,} cleanups"
+            cls = "SUCCESS" if rate >= 80 else "UNSTABLE" if rate >= 40 else "FAILURE"
+            cells.append(f'<td><a class="c cc {cls}" href="{html.escape(b["url"])}" '
+                         f'title="{html.escape(title)}">{rate:.0f}%{"*" if b["cleanups"] else ""}'
+                         f'<small>{_duration(b["duration_s"])}</small></a></td>')
+        url = next(iter(by_day.values()))[0]["url"]
+        body.append(f'<tr><th class="job"><a href="{html.escape(_job_url(url))}">{html.escape(job)}</a></th>'
+                    f'{"".join(cells)}</tr>')
+    note = ('<p class="muted">Share of compilations ccache answered from its cache, and how long the whole build '
+            "took. Green is 80% or more, red is below 40%. * marks builds that ran with a full cache and evicted "
+            "entries. Each agent has its own cache, so a job that moves to another agent can start cold.</p>")
+    return f'{note}<div class="scroll"><table class="matrix"><tr><th></th>{head}</tr>{"".join(body)}</table></div>'
 
 
 LEGEND = ('<p class="legend muted"><span>✓ success</span><span>! unstable (test failures)</span>'
@@ -1090,7 +1132,8 @@ def render(store: Store, out_dir: str, thresholds: Thresholds | None = None,
     if queued and live_queue_url:
         queued = f'<div data-live="{html.escape(live_queue_url)}">{queued}</div>'
     if content := _subtabs("ci", [("", "Nightlies", nightlies), ("queue", "Queue", queued),
-                                  ("times", "Build times", times)]):
+                                  ("times", "Build times", times),
+                                  ("cache", "Compiler cache", _ccache(store, now))]):
         tabs.append(_tab("ci", "CI", content, failing))
 
     for distro, view, label in DISTROS:

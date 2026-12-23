@@ -98,3 +98,19 @@ class BuildClass:
     ts: int
     kind: str  # 'infra' | 'code' | 'unknown'
     reason: str = ""
+
+
+@dataclass(frozen=True)
+class CcacheStats:
+    """What ccache did for one build. Without hits and misses it only records that the console was read."""
+
+    server: str
+    job: str
+    number: int
+    ts: int
+    agent: str | None = None
+    hits: int | None = None
+    misses: int | None = None
+    cleanups: int | None = None
+    size_gb: float | None = None
+    limit_gb: float | None = None

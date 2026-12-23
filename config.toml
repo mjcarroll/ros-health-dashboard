@@ -27,6 +27,8 @@ tests = true
 # Only last night's builds are fetched, a few at a time; history builds up run over run.
 test_days = 1
 max_test_fetches = 20
+# Compiler cache hit rate per build, from the start and end of the console.
+ccache_match = "^nightly_linux"
 # Failures diagnosed by hand ("job#number" = reason); these override an earlier automatic class.
 [collectors.infra_builds]
 "nightly_linux_release#4074" = "apt package download failed (mirror out of sync)"

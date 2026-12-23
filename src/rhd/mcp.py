@@ -77,8 +77,11 @@ def nightly_status(ctx, args):
     days = _int(args, "days", 3, 1, 14)
     since = int(ctx.now) - days * 86400
     sql = ("SELECT b.server, b.grp, b.job, b.number, b.ts, b.result, b.fail, b.total, b.url, "
-           "c.kind, c.reason FROM build b LEFT JOIN build_class c "
+           "c.kind, c.reason, b.duration_s, s.agent, s.hits, s.misses, s.cleanups, s.size_gb, s.limit_gb "
+           "FROM build b LEFT JOIN build_class c "
            "ON c.server = b.server AND c.job = b.job AND c.number = b.number "
+           "LEFT JOIN ccache_stats s "
+           "ON s.server = b.server AND s.job = b.job AND s.number = b.number "
            "WHERE b.ts >= ? AND b.grp != 'pr'")
     params: list = [since]
     if args.get("server"):
@@ -110,6 +113,12 @@ def nightly_status(ctx, args):
                      "failure_class": last["kind"], "failure_reason": last["reason"]},
             "consecutive_real_failures": streak,
         })
+        if cached := [b for b in builds if b["hits"] is not None]:
+            out[-1]["ccache"] = [{
+                "number": b["number"], "hits": b["hits"], "misses": b["misses"],
+                "hit_rate_pct": round(100 * b["hits"] / ((b["hits"] + b["misses"]) or 1), 1),
+                "cleanups": b["cleanups"], "size_gb": b["size_gb"], "limit_gb": b["limit_gb"],
+                "agent": b["agent"], "build_minutes": b["duration_s"] // 60} for b in cached]
     return {"days": days, "legend": "S success, U unstable (test failures), F failure, f infra failure, "
                                     "A aborted, R running; newest first", "jobs": out}
 
@@ -400,7 +409,8 @@ TOOLS = {
                        "rosdistro and the collectors themselves. The place to start.", _schema()),
     "nightly_status": (nightly_status, "Nightly build results per job (ci.ros2.org nightlies and the "
                        "build.ros2.org Rci/Lci/Jci/Hci views) with recent history, failing test counts "
-                       "and whether a failure was infrastructure.", _schema({
+                       "and whether a failure was infrastructure. ci.ros2.org Linux jobs also list each "
+                       "build's ccache hit rate, evictions and duration.", _schema({
                            "server": {"type": "string", "enum": ["ci.ros2.org", "build.ros2.org"]},
                            "group": {"type": "string", "description": "nightly, Rci, Lci, Jci or Hci"},
                            "days": DAYS,

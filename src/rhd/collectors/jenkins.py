@@ -5,13 +5,18 @@ import re
 import time
 import xml.etree.ElementTree as ET
 
+from .. import ccache
 from ..jenkins import Jenkins
-from ..models import Build, BuildClass, TestFailures
+from ..models import Build, BuildClass, CcacheStats, TestFailures
 
 BUILD_TREE = (
     "builds[number,result,timestamp,duration,url,"
     "actions[failCount,skipCount,totalCount,executingTimeMillis]]{{0,{n}}}"
 )
+
+# ros2/ci prints ccache's statistics after setting up the workspace and at the end of the job. The first
+# report was at most 411 KB into 45 Linux consoles, the last at most 507 KB from the end.
+CCACHE_HEAD_BYTES, CCACHE_TAIL_BYTES = 600_000, 700_000
 
 
 def _tests(actions: list[dict]) -> tuple[int | None, int | None, int | None]:
@@ -107,13 +112,16 @@ class JenkinsCollector:
     infra_patterns   extra regexes that mark a console as an infrastructure failure
     infra_builds     {"job#number": reason} for failures diagnosed by hand, e.g. on build.ros2.org,
                      whose consoles sit behind a bot challenge and cannot be classified automatically
+    ccache_match     regex of the jobs whose consoles hold ros2/ci's ccache statistics (default: none)
+    max_ccache       cap per run on reading them, newest builds first; each build is read once
     name        collector name, needed when two entries share a server (default "jenkins:<label>")
     """
 
     def __init__(self, label, base_url, user_env, token_env, views=None, group="nightly",
                  match="nightly", days=30, history=40, tests=False, test_days=1,
                  max_test_fetches=20, test_report="xml", classify_console=False, classify_days=1, max_classify=10,
-                 infra_patterns=(), infra_builds=None, client=None, name=None):
+                 infra_patterns=(), infra_builds=None, client=None, name=None,
+                 ccache_match=None, max_ccache=10):
         self.name = name or f"jenkins:{label}"
         self.label = label
         self.views = views
@@ -132,6 +140,8 @@ class JenkinsCollector:
             (re.compile(p), "matched a custom infra pattern") for p in infra_patterns]
         self.classified: set[tuple] = set()
         self.infra_builds = dict(infra_builds or {})
+        self.ccache_match, self.max_ccache = ccache_match and re.compile(ccache_match), max_ccache
+        self.ccache_read: set[tuple] = set()
 
     def bind(self, store) -> None:
         """Learn which builds already have their test report stored."""
@@ -141,6 +151,9 @@ class JenkinsCollector:
         if self.classify_console:
             self.classified = {(r["server"], r["job"], r["number"]) for r in store.query(
                 "SELECT server, job, number FROM build_class")}
+        if self.ccache_match:
+            self.ccache_read = {(r["server"], r["job"], r["number"]) for r in store.query(
+                "SELECT server, job, number FROM ccache_stats")}
 
     def _classify_console(self, b: Build) -> BuildClass:
         tail = self.client.console_tail(b.job, b.number)
@@ -192,7 +205,7 @@ class JenkinsCollector:
             raise RuntimeError(f"{self.label}: no jobs matched {self.match.pattern!r} (credentials rejected?)")
         return out
 
-    def collect(self) -> list[Build | BuildClass | TestFailures]:
+    def collect(self) -> list[Build | BuildClass | CcacheStats | TestFailures]:
         cutoff = time.time() - self.days * 86400
         builds, classes = [], []
         for section, job in self._jobs():
@@ -213,7 +226,29 @@ class JenkinsCollector:
         # Hand-diagnosed builds come last so they win over any automatic classification.
         classes += [BuildClass(b.server, b.job, b.number, b.ts, "infra", reason) for b in builds
                     if (reason := self.infra_builds.get(f"{b.job}#{b.number}"))]
-        return builds + classes + self._classify(builds, classes) + self._collect_tests(builds)
+        return (builds + classes + self._classify(builds, classes) + self._collect_ccache(builds)
+                + self._collect_tests(builds))
+
+    def _collect_ccache(self, builds: list[Build]) -> list[CcacheStats]:
+        if not self.ccache_match:
+            return []
+        todo = sorted((b for b in builds if b.result != "RUNNING" and self.ccache_match.search(b.job)
+                       and b.key not in self.ccache_read), key=lambda b: -b.ts)[: self.max_ccache]
+        out = []
+        for b in todo:
+            try:
+                head = self.client.console_head(b.job, b.number, CCACHE_HEAD_BYTES)
+                tail = self.client.console_tail(b.job, b.number, CCACHE_TAIL_BYTES)
+            except Exception as e:  # one unreadable console must not lose the rest
+                print(f"  {self.name}: could not read ccache statistics of {b.job} #{b.number}: {e}")
+                continue
+            if head is None or tail is None:
+                continue
+            stats = ccache.parse(head, tail)
+            if stats is None and b.result in ("SUCCESS", "UNSTABLE"):
+                print(f"  {self.name}: no ccache statistics in {b.job} #{b.number}")
+            out.append(CcacheStats(b.server, b.job, b.number, b.ts, ccache.agent(head), **(stats or {})))
+        return out
 
     def _classify(self, builds: list[Build], known: list[BuildClass]) -> list[BuildClass]:
         if not self.classify_console:
