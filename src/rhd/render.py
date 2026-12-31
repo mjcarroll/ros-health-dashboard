@@ -9,6 +9,7 @@ import re
 import statistics
 import urllib.parse
 
+from . import ctest
 from .alerts import Thresholds, evaluate
 from .layout import BUILD_SERVER, CI_SERVER, DISTROS, RETIRED, TIMING_ONLY
 from .store import Store
@@ -673,9 +674,9 @@ def _alerts_aside(alerts) -> str:
 
 def _test_url(build_url: str, cls: str, name: str) -> str:
     """Deep link to a test in a build's JUnit report; Jenkins rewrites odd characters to '_'."""
-    pkg, _, leaf = cls.rpartition(".")
+    pkg, _, leaf = ctest.split(cls)[1].rpartition(".")
     safe = lambda x: re.sub(r"[^\w.\-]", "_", x)
-    return f"{build_url}testReport/{safe(pkg) if pkg else '(root)'}/{safe(leaf or cls)}/{safe(name)}/"
+    return f"{build_url}testReport/{safe(pkg) if pkg else '(root)'}/{safe(leaf)}/{safe(name)}/"
 
 
 def _tests(store: Store, server: str, now: float, limit: int = 60, job_prefix: str = "") -> str:
@@ -716,6 +717,8 @@ def _tests(store: Store, server: str, now: float, limit: int = 60, job_prefix: s
 
     trs = []
     for (cls, name), t in rows[:limit]:
+        ctest_pkg = ctest.split(cls)[0]
+        label = f'{html.escape(ctest_pkg)} <span class="muted">(CTest)</span>' if ctest_pkg else html.escape(cls)
         links = []
         for job, j in sorted(t["jobs"].items(), key=lambda kv: (kv[0] not in t["current"], kv[0])):
             url = urls.get((job, j["last"]))
@@ -725,7 +728,7 @@ def _tests(store: Store, server: str, now: float, limit: int = 60, job_prefix: s
         runs = sum(j["builds"] for j in t["jobs"].values())
         of = sum(len(per_job[job]) for job in t["jobs"])
         trs.append(
-            f'<tr><td class="t">{html.escape(cls)}<br><b>{html.escape(name)}</b></td>'
+            f'<tr><td class="t">{label}<br><b>{html.escape(name)}</b></td>'
             f'<td><span class="tag {t["kind"]}">{t["kind"]}</span></td>'
             f"<td>{'<br>'.join(links)}</td>"
             f'<td class="v">{runs}/{of} builds</td>'

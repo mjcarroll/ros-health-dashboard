@@ -14,7 +14,7 @@ from collections import defaultdict
 
 from datetime import datetime
 
-from . import github, jenkins
+from . import ctest, github, jenkins
 from .alerts import Thresholds, evaluate
 from .collectors.jenkins import INFRA_PATTERNS, breadcrumb
 from .layout import DISTROS
@@ -140,7 +140,8 @@ def failing_tests(ctx, args):
     match = re.compile(args["match"], re.I) if args.get("match") else None
     tests: dict = {}
     for r in ctx.store.query(sql + " ORDER BY t.ts DESC", params):
-        name = f"{r['class']}.{r['name']}" if r["class"] else r["name"]
+        cls = ctest.split(r["class"])[0] or r["class"]
+        name = f"{cls}.{r['name']}" if cls else r["name"]
         if match and not match.search(name):
             continue
         t = tests.setdefault(name, {"test": name, "jobs": {}, "max_age": 0})
