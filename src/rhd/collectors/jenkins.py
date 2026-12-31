@@ -6,6 +6,7 @@ import time
 import xml.etree.ElementTree as ET
 
 from .. import ccache
+from ..ctest import qualify
 from ..jenkins import Jenkins
 from ..models import Build, BuildClass, CcacheStats, TestFailures
 
@@ -30,7 +31,9 @@ FAILED_CASES = ("/job/{job}/{number}/testReport/api/xml"
                 "?xpath=//case[status='FAILED' or status='REGRESSION']&wrapper=cases")
 # The JSON API cannot filter by status, so this returns every case (several MB on build.ros2.org);
 # it is the one test report path build.ros2.org serves to authenticated clients past its bot challenge.
-ALL_CASES_JSON = "/job/{job}/{number}/testReport/api/json?tree=suites[cases[className,name,status,age,failedSince]]"
+# errorStackTrace is only set on failing cases, so it adds little to the download.
+ALL_CASES_JSON = ("/job/{job}/{number}/testReport/api/json"
+                  "?tree=suites[cases[className,name,status,age,failedSince,errorStackTrace]]")
 FAILED_STATUSES = {"FAILED", "REGRESSION"}
 
 
@@ -176,8 +179,8 @@ class JenkinsCollector:
         except ET.ParseError:
             # Not XML: a bot challenge or login page. Do not keep hammering it.
             raise PermissionError(f"{self.label} did not return a test report for {b.job} #{b.number}")
-        cases = [(c.findtext("className") or "", c.findtext("name") or "", _int(c, "age"),
-                  _int(c, "failedSince")) for c in root.iter("case")]
+        cases = [(qualify(c.findtext("className") or "", c.findtext("errorStackTrace") or c.findtext("stdout") or ""),
+                  c.findtext("name") or "", _int(c, "age"), _int(c, "failedSince")) for c in root.iter("case")]
         return TestFailures(b.server, b.job, b.number, b.ts, cases)
 
     def _failing_tests_json(self, b: Build) -> TestFailures | None:
@@ -188,7 +191,8 @@ class JenkinsCollector:
             data = json.loads(text)
         except ValueError:
             raise PermissionError(f"{self.label} did not return a test report for {b.job} #{b.number}")
-        cases = [(c.get("className") or "", c.get("name") or "", c.get("age"), c.get("failedSince"))
+        cases = [(qualify(c.get("className") or "", c.get("errorStackTrace") or ""), c.get("name") or "",
+                  c.get("age"), c.get("failedSince"))
                  for s in data.get("suites") or [] for c in s.get("cases") or []
                  if c.get("status") in FAILED_STATUSES]
         return TestFailures(b.server, b.job, b.number, b.ts, cases)
